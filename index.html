@@ -151,6 +151,9 @@
     .portrait-grid-5 {
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }
+    .portrait-grid-6 {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
     .portrait-card {
       border: 1px solid #d4d4d8;
       border-radius: 4px;
@@ -188,6 +191,33 @@
       border-radius: 2px;
       background: #f4f4f5;
     }
+    .portrait-img-sm {
+      width: 22mm;
+      height: 29mm;
+      object-fit: cover;
+      object-position: var(--portrait-pos, center);
+      border: 1px solid #e4e4e7;
+      border-radius: 2px;
+      background: #f4f4f5;
+    }
+    .portrait-img-xs {
+      width: 19mm;
+      height: 25mm;
+      object-fit: cover;
+      object-position: var(--portrait-pos, center);
+      border: 1px solid #e4e4e7;
+      border-radius: 2px;
+      background: #f4f4f5;
+    }
+
+    /* Version 2 Matrix Diagonal Header Cell */
+    .v2-diag-cell {
+      position: relative;
+      height: 11mm;
+      min-width: 44mm;
+      overflow: hidden;
+      padding: 0 !important;
+    }
 
     @media print {
       body {
@@ -215,7 +245,7 @@
       }
       .a4-page {
         width: 100% !important;
-        min-height: 279mm !important;
+        min-height: 275mm !important;
         margin: 0 !important;
         padding: 0 !important;
         box-shadow: none !important;
@@ -535,8 +565,19 @@
         </button>
       </div>
 
-      <!-- Print Color Legend -->
+      <!-- Print Version & Filter Controls -->
       <div class="no-print bg-white p-3 rounded-xl border border-zinc-200 shadow-sm space-y-3">
+        <!-- Print Format Version Switcher -->
+        <div class="flex flex-wrap items-center gap-2 pb-2.5 border-b border-zinc-200">
+          <span class="text-sm font-bold text-zinc-700 mr-1">เลือกรูปแบบเอกสาร:</span>
+          <button id="printVerBtnV1" onclick="setPrintVersion('v1')" class="px-3.5 py-1.5 rounded-lg text-sm font-bold bg-orange-600 text-white shadow-sm transition">
+            📄 เวอร์ชัน 1 (แบบแยกเดี่ยว/ผลัด ส.ด.)
+          </button>
+          <button id="printVerBtnV2" onclick="setPrintVersion('v2')" class="px-3.5 py-1.5 rounded-lg text-sm font-bold bg-zinc-100 text-zinc-700 hover:bg-zinc-200 transition">
+            📋 เวอร์ชัน 2 (แบบตารางรวมตามฟอร์มกลาง)
+          </button>
+        </div>
+
         <div class="flex flex-wrap items-center gap-3">
           <label class="text-sm font-bold text-zinc-700">เลือกขอบเขตการพิมพ์:</label>
           <select id="printScopeSelect" onchange="renderPrintPages()" class="border border-zinc-300 rounded-lg px-3 py-1.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500">
@@ -589,10 +630,11 @@
             <label class="flex flex-col gap-0.5">
               <span class="font-semibold text-zinc-600">จำนวนคอลัมน์รูปหน้า:</span>
               <select id="printPortraitCols" onchange="updatePrintLayoutConfig()" class="border border-zinc-300 rounded-lg px-2 py-1 bg-white font-medium">
-                <option value="auto">อัตโนมัติ (4-5 รูป/แถว)</option>
+                <option value="auto">อัตโนมัติ (พอดีหน้า)</option>
                 <option value="3">3 รูป/แถว</option>
                 <option value="4">4 รูป/แถว</option>
                 <option value="5">5 รูป/แถว</option>
+                <option value="6">6 รูป/แถว</option>
               </select>
             </label>
             <label class="flex flex-col gap-0.5">
@@ -867,6 +909,6 @@
   <!-- Toast Notification -->
   <div id="toastMsg" class="no-print fixed bottom-5 right-5 z-50 hidden bg-zinc-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border-l-4 border-orange-500"></div>
 
-  <script type="module" src="./app.js?v=2569-6"></script>
+  <script type="module" src="./app.js?v=2569-7"></script>
 </body>
 </html>

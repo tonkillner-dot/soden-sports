@@ -33,6 +33,7 @@ const PRINT_LAYOUT_DEFAULT = {
   sigAlign: "right"
 };
 let printLayoutConfig = loadJsonStorage("soden_print_layout_v1", { ...PRINT_LAYOUT_DEFAULT });
+let activePrintVersion = localStorage.getItem("soden_print_version") === "v2" ? "v2" : "v1";
 let evidenceOrderMap = loadJsonStorage("soden_evidence_order_v1", {});
 let lastRenderedOrderByPkg = {};
 
@@ -1295,7 +1296,7 @@ window.printSummarySheet = function () {
           <div class="flex justify-between items-center border-b-2 border-orange-600 pb-1.5 mb-2">
             <span class="bg-zinc-800 text-white text-xs font-bold px-2.5 py-0.5 rounded">โรงเรียนบ้านส้อเด่นพัฒนา (ส.ด.)</span>
             <span class="text-sm font-bold text-zinc-900">สรุปรายชื่อและจำนวนรายการแข่งขันนักกรีฑารายบุคคล 2569</span>
-            <span class="text-xs font-semibold text-zinc-600">ผู้จัดทำ: <strong class="text-orange-700">ครูนภรัฐ อุดเต็น</strong></span>
+            <span class="text-xs font-semibold text-zinc-600">เชียงกลางเกมส์ 2569</span>
           </div>
 
           <div class="master-banner px-4 py-1.5 flex justify-between items-center mb-2.5">
@@ -1529,7 +1530,7 @@ window.printMatchesSheet = function () {
           <div class="flex justify-between items-center border-b-2 border-orange-600 pb-1.5 mb-2">
             <span class="bg-zinc-800 text-white text-xs font-bold px-2.5 py-0.5 rounded">โรงเรียนบ้านส้อเด่นพัฒนา (ส.ด.)</span>
             <span class="text-sm font-bold text-zinc-900">ตารางข้อมูลการแข่งขัน ช่องวิ่ง และโรงเรียนคู่แข่ง 2569</span>
-            <span class="text-xs font-semibold text-zinc-600">ผู้จัดทำ: <strong class="text-orange-700">ครูนภรัฐ อุดเต็น</strong></span>
+            <span class="text-xs font-semibold text-zinc-600">เชียงกลางเกมส์ 2569</span>
           </div>
 
           <div class="master-banner px-4 py-1.5 flex justify-between items-center mb-2.5">
@@ -1586,6 +1587,32 @@ function applyPrintLayoutCssVars() {
   root.style.setProperty("--portrait-pos", printLayoutConfig.portraitPos || "center");
 }
 
+function updatePrintVersionButtons() {
+  const b1 = document.getElementById("printVerBtnV1");
+  const b2 = document.getElementById("printVerBtnV2");
+  const catSel = document.getElementById("printCategorySelect");
+  const isV2 = activePrintVersion === "v2";
+
+  if (b1 && b2) {
+    b1.className = `px-3.5 py-1.5 rounded-lg text-sm font-bold transition ${
+      !isV2 ? "bg-orange-600 text-white shadow-sm" : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
+    }`;
+    b2.className = `px-3.5 py-1.5 rounded-lg text-sm font-bold transition ${
+      isV2 ? "bg-orange-600 text-white shadow-sm" : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
+    }`;
+  }
+  if (catSel) {
+    catSel.classList.toggle("hidden", isV2);
+  }
+}
+
+window.setPrintVersion = function (ver) {
+  activePrintVersion = ver === "v2" ? "v2" : "v1";
+  localStorage.setItem("soden_print_version", activePrintVersion);
+  updatePrintVersionButtons();
+  renderPrintPages();
+};
+
 function initPrintLayoutControls() {
   const fields = [
     ["printPortraitSize", "portraitSize"],
@@ -1598,6 +1625,7 @@ function initPrintLayoutControls() {
     const el = document.getElementById(elId);
     if (el) el.value = printLayoutConfig[key] || PRINT_LAYOUT_DEFAULT[key];
   });
+  updatePrintVersionButtons();
   applyPrintLayoutCssVars();
 }
 
@@ -1677,7 +1705,7 @@ function renderFormalHeader(theme, titleText, bannerLeft, bannerRight) {
       <div class="flex justify-between items-center pb-1 mb-1.5" style="border-bottom: 2px solid ${theme.primary};">
         <span class="text-white font-bold text-[11px] px-2.5 py-0.5 rounded" style="background: ${theme.primary};">โรงเรียนบ้านส้อเด่นพัฒนา (ส.ด.)</span>
         <span class="text-xs sm:text-sm font-bold" style="color: ${theme.text};">${escapeHtml(titleText)}</span>
-        <span class="text-[11px] font-semibold text-zinc-600">ผู้จัดทำ: <strong style="color: ${theme.text};">ครูนภรัฐ อุดเต็น</strong></span>
+        <span class="text-[11px] font-semibold text-zinc-600">เชียงกลางเกมส์ 2569</span>
       </div>
       <div class="px-3.5 py-1.5 rounded-lg flex flex-wrap justify-between items-center mb-2 text-white" style="background: ${theme.gradient};">
         <div class="text-sm font-bold">${escapeHtml(bannerLeft)}</div>
@@ -1848,7 +1876,7 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems, pkgKey = 
             ส.ด. 2569 • หลักฐาน: ${escapeHtml(packageTitle)} (แผ่นที่ ${pageIdx + 1}/${pages.length})
           </div>
           <div class="text-[11px] whitespace-nowrap" style="color: ${theme.subtext};">
-            ผู้จัดทำ: ครูนภรัฐ อุดเต็น
+            โรงเรียนบ้านส้อเด่นพัฒนา
           </div>
         </div>
 
@@ -2236,10 +2264,363 @@ function renderRelayPackagePages(ev, includeEvidence) {
   return html;
 }
 
+// ==================== VERSION 2 PRINT FORMAT (OFFICIAL MATRIX FORM) ====================
+const V2_AGE_ORDER = [12, 10, 8, 6];
+
+const V2_COLUMN_SPECS = {
+  12: [
+    { label: "80", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("80 เมตร") && !e.name.includes("800") },
+    { label: "100", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("100 เมตร") },
+    { label: "200", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("200 เมตร") },
+    { label: "800", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("800 เมตร") },
+    { label: "4x100", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("4 × 100") },
+    { label: "5x80", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("5 × 80") },
+    { label: "กระโดด<br>ไกล", match: (e) => e.category === "กระโดดไกล" },
+    { label: "ทุ่ม<br>น้ำหนัก", match: (e) => e.category === "ทุ่มน้ำหนัก" }
+  ],
+  10: [
+    { label: "60", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("60 เมตร") },
+    { label: "80", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("80 เมตร") },
+    { label: "100", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("100 เมตร") },
+    { label: "4x100", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("4 × 100") },
+    { label: "5x80", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("5 × 80") },
+    { label: "8x50", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("8 × 50") },
+    { label: "กระโดด<br>ไกล", match: (e) => e.category === "กระโดดไกล" }
+  ],
+  8: [
+    { label: "60", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("60 เมตร") },
+    { label: "80", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("80 เมตร") },
+    { label: "5x80", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("5 × 80") },
+    { label: "8x50", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("8 × 50") },
+    { label: "กระโดดไกล", match: (e) => e.category === "กระโดดไกล" }
+  ],
+  6: [
+    { label: "30", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("30 เมตร") },
+    { label: "50", match: (e) => e.category === "วิ่งเดี่ยว" && e.name.includes("50 เมตร") },
+    { label: "5x20", match: (e) => e.category === "วิ่งผลัด" && e.name.includes("5 × 20") },
+    { label: "เตะบอล<br>กระทบเป้า", match: (e) => e.category === "เตะบอลกระทบเป้า" },
+    { label: "ยืนกระโดดไกล", match: (e) => e.category === "กระโดดไกล" }
+  ]
+};
+
+function getV2PackageTitle(ageGroup, gender) {
+  return ageGroup === 6
+    ? `รุ่นอายุไม่เกิน 6 ปี${gender}ระดับชั้นอนุบาล`
+    : `รุ่นอายุไม่เกิน ${ageGroup} ปี${gender}`;
+}
+
+function renderV2Header(titleText, theme, pageSuffix = "") {
+  return `
+    <div class="rounded-lg px-4 py-1.5 text-center text-white mb-2 shadow-sm" style="background: ${theme.gradient};">
+      <div class="text-base font-bold leading-snug">${escapeHtml(titleText)}${escapeHtml(pageSuffix)}</div>
+      <div class="text-xs font-semibold" style="color: ${theme.subtext};">โรงเรียนบ้านส้อเด่นพัฒนา</div>
+    </div>
+  `;
+}
+
+function getV2PortraitSizing(count) {
+  const cfgCols = printLayoutConfig.portraitCols || "auto";
+  const cfgSize = printLayoutConfig.portraitSize || "auto";
+
+  let colsNum;
+  if (cfgCols !== "auto") {
+    colsNum = Number(cfgCols);
+  } else if (count <= 4) {
+    colsNum = 4;
+  } else if (count <= 10) {
+    colsNum = 5;
+  } else {
+    colsNum = 6;
+  }
+
+  let imgClass;
+  let rowHeightMm;
+  if (cfgSize !== "auto") {
+    imgClass = `portrait-img-${cfgSize}`;
+    rowHeightMm = cfgSize === "xl" ? 56 : cfgSize === "lg" ? 50 : 44;
+  } else if (count <= 5) {
+    imgClass = "portrait-img-lg";
+    rowHeightMm = 50;
+  } else if (count <= 10) {
+    imgClass = "portrait-img-md";
+    rowHeightMm = 43;
+  } else if (count <= 12) {
+    imgClass = "portrait-img-sm";
+    rowHeightMm = 37;
+  } else {
+    imgClass = "portrait-img-xs";
+    rowHeightMm = 33;
+  }
+
+  const rowsCnt = count > 0 ? Math.ceil(count / colsNum) : 0;
+  return {
+    colsNum,
+    imgClass,
+    estHeightMm: rowsCnt > 0 ? rowsCnt * rowHeightMm + 4 : 0
+  };
+}
+
+function renderV2PortraitGrid(uniqueStudents, sizing) {
+  if (!uniqueStudents || uniqueStudents.length === 0) return "";
+  const cardsHtml = uniqueStudents
+    .map((st) => {
+      return `
+      <div class="portrait-card" style="padding: 1mm;">
+        ${
+          st.photoData
+            ? `<img src="${st.photoData}" class="${sizing.imgClass}" alt="${escapeHtml(st.shortName)}">`
+            : `<div class="${sizing.imgClass} flex items-center justify-center text-[9px] text-zinc-400">ไม่มีรูปถ่าย</div>`
+        }
+        <div class="text-[10px] font-bold text-zinc-900 mt-0.5 leading-tight truncate w-full">${escapeHtml(st.shortName)}</div>
+        ${
+          st.photoData
+            ? `<button onclick="openRecropModal('${st.id}', 'photoData')" class="no-print mt-0.5 px-1.5 py-0 text-[9px] bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded font-semibold">✂️ ครอป</button>`
+            : ""
+        }
+      </div>
+    `;
+    })
+    .join("");
+
+  return `
+    <div class="portrait-grid portrait-grid-${sizing.colsNum} mb-2" style="gap: 2mm; margin-top: 0;">
+      ${cardsHtml}
+    </div>
+  `;
+}
+
+function getV2CellMark(ev, studentId) {
+  if (!ev) return "";
+  const matches = (ev.athletes || []).filter((a) => a.studentId === studentId);
+  if (matches.length === 0) return "";
+
+  if (ev.category === "วิ่งผลัด") {
+    return matches.map((m) => m.slotLabel).join(", ");
+  }
+  const hasReserveOnly = matches.every((m) => m.slotLabel.includes("สำรอง"));
+  return hasReserveOnly ? "สำรอง" : "✓";
+}
+
+function getV2AutoRemark(student, ageGroup) {
+  if (Number(student.minAgeGroup) < Number(ageGroup)) {
+    return `${student.minAgeGroup}ปีขึ้นช่วย`;
+  }
+  if (Number(ageGroup) === 6 && student.className === "ป.1") {
+    return "ป.1 ช่วยรุ่น 6 ปี";
+  }
+  return "";
+}
+
+function renderV2MatrixTable(rowsSubset, columns, colEvents, ageGroup, theme) {
+  const headersHtml = columns
+    .map(
+      (col) => `
+      <th class="border border-zinc-600 px-1 py-1 text-center text-[11px] font-bold text-white leading-tight" style="background: ${theme.primary}; min-width: 11mm;">
+        ${col.label}
+      </th>`
+    )
+    .join("");
+
+  const bodyHtml =
+    rowsSubset.length > 0
+      ? rowsSubset
+          .map((st) => {
+            const cellsHtml = colEvents
+              .map((ev) => {
+                const mark = getV2CellMark(ev, st.id);
+                return `<td class="border border-zinc-500 px-1 py-1 text-center font-bold text-xs" style="color: ${mark ? theme.text : "#27272a"};">${escapeHtml(mark)}</td>`;
+              })
+              .join("");
+
+            const remark = getV2AutoRemark(st, ageGroup);
+            return `
+            <tr>
+              <td class="border border-zinc-500 px-2 py-1 font-semibold text-zinc-900 whitespace-nowrap text-xs">${escapeHtml(st.shortName)}</td>
+              ${cellsHtml}
+              <td class="border border-zinc-500 px-1.5 py-1 text-center text-[11px] text-zinc-700">${escapeHtml(remark)}</td>
+            </tr>
+          `;
+          })
+          .join("")
+      : Array.from({ length: 5 })
+          .map(
+            () => `
+          <tr>
+            <td class="border border-zinc-500 px-2 py-2.5 text-zinc-400 text-xs">&nbsp;</td>
+            ${columns.map(() => `<td class="border border-zinc-500 px-1 py-2.5"></td>`).join("")}
+            <td class="border border-zinc-500 px-1.5 py-2.5"></td>
+          </tr>
+        `
+          )
+          .join("");
+
+  return `
+    <table class="w-full border-collapse text-xs">
+      <thead>
+        <tr>
+          <th class="v2-diag-cell border border-zinc-600 font-bold" style="background: ${theme.light}; color: ${theme.text}; width: 46mm;">
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none;">
+              <line x1="0" y1="0" x2="100" y2="100" stroke="${theme.primary}" stroke-width="1.5" />
+            </svg>
+            <span style="position:absolute; top:1.2mm; right:2mm; font-size:10px;">รายการ</span>
+            <span style="position:absolute; bottom:1.2mm; left:2mm; font-size:10px;">ชื่อ-สกุล</span>
+          </th>
+          ${headersHtml}
+          <th class="border border-zinc-600 px-1.5 py-1 text-center text-[11px] font-bold text-white" style="background: ${theme.primary}; min-width: 24mm;">
+            หมายเหตุ
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        ${bodyHtml}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderV2AgeGenderPackage(ageGroup, gender, scope, includeEvidence) {
+  const theme = AGE_PRINT_THEMES[ageGroup] || AGE_PRINT_THEMES[10];
+  const columns = V2_COLUMN_SPECS[ageGroup] || [];
+  const pkgEvents = eventsList.filter(
+    (ev) => Number(ev.ageGroup) === ageGroup && ev.gender === gender
+  );
+
+  // Match each matrix column to its event object
+  const colEvents = columns.map((col) => pkgEvents.find((ev) => col.match(ev)) || null);
+
+  // Deduplicate all assigned athletes across this (ageGroup, gender)
+  const athleteIdsSet = new Set();
+  const studentEventTags = new Map();
+
+  pkgEvents.forEach((ev) => {
+    (ev.athletes || []).forEach((a) => {
+      if (!a.studentId) return;
+      athleteIdsSet.add(a.studentId);
+      const shortEv = ev.name.replace(/\s+รุ่น\s+\d+\s+ปี.*/, "").trim();
+      const tag = ev.category === "วิ่งผลัด" ? `${shortEv} (${a.slotLabel})` : shortEv;
+      if (!studentEventTags.has(a.studentId)) studentEventTags.set(a.studentId, [tag]);
+      else studentEventTags.get(a.studentId).push(tag);
+    });
+  });
+
+  if (scope === "assigned" && athleteIdsSet.size === 0) {
+    return "";
+  }
+
+  const uniqueStudents = studentsList
+    .filter((s) => athleteIdsSet.has(s.id))
+    .sort((a, b) => (a.no || 0) - (b.no || 0));
+
+  const titleText = getV2PackageTitle(ageGroup, gender);
+  const sizing = getV2PortraitSizing(uniqueStudents.length);
+
+  // Compute exact capacity on Page 1 so portraits + table + signature fit within 270mm
+  const HEADER_H = 16;
+  const THEAD_H = 12;
+  const ROW_H = 6.6;
+  const SIG_H = 24;
+  const MAX_BODY_H = 270;
+
+  const firstPageAvailForRows = MAX_BODY_H - HEADER_H - sizing.estHeightMm - THEAD_H - SIG_H;
+  const maxRowsPage1 = Math.max(4, Math.floor(firstPageAvailForRows / ROW_H));
+
+  let html = "";
+
+  if (uniqueStudents.length <= maxRowsPage1) {
+    html += `
+      <div class="a4-page">
+        <div>
+          ${renderV2Header(titleText, theme)}
+          ${renderV2PortraitGrid(uniqueStudents, sizing)}
+          ${renderV2MatrixTable(uniqueStudents, columns, colEvents, ageGroup, theme)}
+        </div>
+        ${renderDirectorSingleFooterBox()}
+      </div>
+    `;
+  } else {
+    // Split cleanly with repeated header and repeated table header (never leave orphan rows without header)
+    const firstChunkRowsMax = Math.max(6, Math.floor((MAX_BODY_H - HEADER_H - sizing.estHeightMm - THEAD_H - 4) / ROW_H));
+    const page1Rows = uniqueStudents.slice(0, firstChunkRowsMax);
+    const remaining = uniqueStudents.slice(firstChunkRowsMax);
+    const contRowsPerPage = Math.max(18, Math.floor((MAX_BODY_H - HEADER_H - THEAD_H - SIG_H) / ROW_H));
+
+    const contChunks = [];
+    for (let i = 0; i < remaining.length; i += contRowsPerPage) {
+      contChunks.push(remaining.slice(i, i + contRowsPerPage));
+    }
+
+    html += `
+      <div class="a4-page">
+        <div>
+          ${renderV2Header(titleText, theme, ` (หน้า 1/${1 + contChunks.length})`)}
+          ${renderV2PortraitGrid(uniqueStudents, sizing)}
+          ${renderV2MatrixTable(page1Rows, columns, colEvents, ageGroup, theme)}
+        </div>
+        <div></div>
+      </div>
+    `;
+
+    contChunks.forEach((chunk, idx) => {
+      const isLast = idx === contChunks.length - 1;
+      html += `
+        <div class="a4-page">
+          <div>
+            ${renderV2Header(titleText, theme, ` (หน้า ${idx + 2}/${1 + contChunks.length})`)}
+            ${renderV2MatrixTable(chunk, columns, colEvents, ageGroup, theme)}
+          </div>
+          ${isLast ? renderDirectorSingleFooterBox() : `<div></div>`}
+        </div>
+      `;
+    });
+  }
+
+  if (includeEvidence && uniqueStudents.length > 0) {
+    const evidenceItems = uniqueStudents.map((st) => ({
+      student: st,
+      eventSummary: (studentEventTags.get(st.id) || []).join(", ")
+    }));
+    html += buildEvidencePagesHtml(titleText, ageGroup, evidenceItems, `v2_${ageGroup}_${gender}`);
+  }
+
+  return html;
+}
+
+function renderPrintPagesV2(scope, includeEvidence) {
+  const container = document.getElementById("printPagesContainer");
+  if (!container) return;
+
+  const targetAges = scope.startsWith("age_")
+    ? [Number(scope.replace("age_", ""))]
+    : V2_AGE_ORDER;
+
+  let pagesHtml = "";
+  targetAges.forEach((age) => {
+    GENDERS.forEach((gender) => {
+      pagesHtml += renderV2AgeGenderPackage(age, gender, scope, includeEvidence);
+    });
+  });
+
+  if (!pagesHtml) {
+    container.innerHTML = `
+      <div class="bg-white rounded-xl p-10 text-center text-zinc-500 border border-zinc-200">
+        ยังไม่มีรายการแข่งขันที่จัดตัวนักกีฬาในขอบเขตที่เลือกครับ กรุณาไปที่แท็บ <b>"2. จัดตัวนักกีฬา"</b> หรือเลือกพิมพ์ <b>"ทุกรายการทั้งหมด"</b> เพื่อดูแบบฟอร์มว่างครับ
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = pagesHtml;
+}
+
 window.renderPrintPages = function () {
   const scope = document.getElementById("printScopeSelect")?.value || "assigned";
   const categoryMode = document.getElementById("printCategorySelect")?.value || "both";
   const includeEvidence = document.getElementById("printIncludeEvidence")?.checked ?? true;
+
+  if (activePrintVersion === "v2") {
+    renderPrintPagesV2(scope, includeEvidence);
+    return;
+  }
 
   const container = document.getElementById("printPagesContainer");
   if (!container) return;
