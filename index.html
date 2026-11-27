@@ -719,23 +719,52 @@
 
   </main>
 
-  <!-- ==================== MODAL: IMAGE CROPPER ==================== -->
-  <div id="cropModal" class="no-print fixed inset-0 bg-black/70 z-50 hidden items-center justify-center p-4">
-    <div class="bg-white rounded-2xl max-w-xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-      <div class="bg-zinc-800 text-white px-4 py-3 flex justify-between items-center border-b-2 border-orange-500">
+  <!-- ==================== MODAL: IMAGE CROPPER & 4-CORNER SCANNER ==================== -->
+  <div id="cropModal" class="no-print fixed inset-0 bg-black/70 z-50 hidden items-center justify-center p-3 sm:p-4">
+    <div class="bg-white rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+      <div class="bg-zinc-800 text-white px-4 py-2.5 flex justify-between items-center border-b-2 border-orange-500">
         <div>
           <h3 id="cropModalTitle" class="font-bold text-base">✂️ จัดกรอบรูปภาพอัตโนมัติ</h3>
-          <p id="cropModalSubtitle" class="text-xs text-orange-200">ล็อกสัดส่วนตามขนาดมาตรฐาน</p>
+          <p id="cropModalSubtitle" class="text-xs text-orange-200">ล็อกสัดส่วนหรือดึง 4 มุมแก้ภาพเอียง</p>
         </div>
         <button onclick="closeCropModal()" class="text-white/80 hover:text-white text-xl font-bold px-2">&times;</button>
       </div>
 
-      <div class="p-4 flex-1 overflow-auto bg-zinc-900 flex items-center justify-center min-h-[300px]">
-        <img id="cropImagePreview" class="max-w-full max-h-[55vh]" alt="Preview">
+      <!-- Mode Switcher: 4-Corner Perspective vs Rectangular Crop -->
+      <div class="px-3 py-2 bg-zinc-100 border-b border-zinc-200 flex flex-wrap gap-2 items-center">
+        <span class="text-xs font-bold text-zinc-600">โหมดแก้ไข:</span>
+        <button id="cropModeBtnPersp" onclick="setCropMode('perspective')" class="px-3 py-1 rounded-lg text-xs font-bold bg-orange-600 text-white shadow-sm transition">
+          📐 ดึง 4 มุมแก้ภาพเอียง (สแกนเอกสาร)
+        </button>
+        <button id="cropModeBtnRect" onclick="setCropMode('rect')" class="px-3 py-1 rounded-lg text-xs font-bold bg-white border border-zinc-300 text-zinc-700 hover:bg-zinc-50 transition">
+          ✂️ ครอปสี่เหลี่ยมปกติ
+        </button>
+      </div>
+
+      <div class="p-3 sm:p-4 flex-1 overflow-auto bg-zinc-900 flex items-center justify-center min-h-[300px]">
+        <!-- Rectangular Cropper Stage -->
+        <div id="rectStageWrap" class="w-full flex items-center justify-center">
+          <img id="cropImagePreview" class="max-w-full max-h-[54vh]" alt="Preview">
+        </div>
+
+        <!-- 4-Corner Perspective Scanner Stage -->
+        <div id="perspStageWrap" class="hidden w-full flex flex-col items-center justify-center gap-1.5">
+          <canvas id="perspCanvas" class="max-w-full max-h-[52vh] touch-none select-none cursor-crosshair rounded shadow"></canvas>
+          <p class="text-[11px] text-orange-200 text-center">ลากหมุดสีส้มทั้ง 4 มุมไปวางที่มุมเอกสาร (ใช้ได้ทั้งเมาส์และนิ้วบนมือถือ • มีแว่นขยายมุมตอนลาก)</p>
+        </div>
+
+        <!-- 4-Corner Straightened Preview Stage -->
+        <div id="perspPreviewWrap" class="hidden w-full flex flex-col items-center justify-center gap-2">
+          <img id="perspPreviewImg" class="max-w-full max-h-[48vh] bg-white rounded shadow border border-zinc-600" alt="ภาพหลังดึงมุมให้ตรง">
+          <button onclick="togglePerspPreview(false)" class="px-3 py-1 bg-zinc-700 hover:bg-zinc-600 text-white rounded-lg text-xs font-semibold">
+            ↩️ กลับไปปรับตำแหน่ง 4 มุมต่อ
+          </button>
+        </div>
       </div>
 
       <div class="p-3 bg-zinc-50 border-t border-zinc-200 space-y-2">
-        <div class="flex flex-wrap items-center justify-between gap-1.5">
+        <!-- Rect Toolbar -->
+        <div id="rectToolbar" class="flex flex-wrap items-center justify-between gap-1.5">
           <div class="flex flex-wrap gap-1">
             <button onclick="rotateCropper(-90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ -90°</button>
             <button onclick="rotateCropper(90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↻ +90°</button>
@@ -753,6 +782,27 @@
             <button onclick="setCropAspect('free')" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">อิสระ</button>
           </div>
         </div>
+
+        <!-- Perspective 4-Corner Toolbar -->
+        <div id="perspToolbar" class="hidden flex flex-wrap items-center justify-between gap-1.5">
+          <div class="flex flex-wrap gap-1 items-center">
+            <button onclick="rotatePerspSource(-90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ -90°</button>
+            <button onclick="rotatePerspSource(90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↻ +90°</button>
+            <button onclick="resetPerspCorners()" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ รีเซ็ตมุม</button>
+          </div>
+          <div class="flex flex-wrap gap-1.5 items-center">
+            <select id="perspAspectSelect" onchange="onPerspAspectChange()" class="px-2 py-1 bg-white border border-orange-300 rounded-lg text-xs font-semibold text-zinc-700">
+              <option value="auto">สัดส่วนอัตโนมัติตามกรอบ</option>
+              <option value="id">บัตร ปชช. (1.58:1)</option>
+              <option value="doc">ทะเบียนบ้าน / A4 (1.41:1)</option>
+              <option value="portrait">รูปหน้าตรง (3:4)</option>
+            </select>
+            <button id="perspPreviewBtn" onclick="togglePerspPreview()" class="px-3 py-1 bg-zinc-800 hover:bg-zinc-700 text-white rounded-lg text-xs font-bold">
+              👁️ ดูภาพหลังดึงตรง
+            </button>
+          </div>
+        </div>
+
         <div class="flex justify-end gap-2 pt-1 border-t border-zinc-200">
           <button onclick="closeCropModal()" class="px-4 py-1.5 bg-zinc-200 text-zinc-700 rounded-lg text-sm font-semibold">ยกเลิก</button>
           <button id="saveCropBtn" onclick="saveCroppedImage()" class="px-4 py-1.5 bg-orange-600 text-white rounded-lg text-sm font-bold hover:bg-orange-700">💾 บันทึกรูปลงระบบ</button>
@@ -909,6 +959,6 @@
   <!-- Toast Notification -->
   <div id="toastMsg" class="no-print fixed bottom-5 right-5 z-50 hidden bg-zinc-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border-l-4 border-orange-500"></div>
 
-  <script type="module" src="./app.js?v=2569-7"></script>
+  <script type="module" src="./app.js?v=2569-8"></script>
 </body>
 </html>

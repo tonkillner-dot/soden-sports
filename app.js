@@ -19,10 +19,22 @@ let activeClassFilter = "อ.2";
 let activeEventAgeFilter = "all";
 let activeResultFilter = "all";
 
-// Cropper state
+// Cropper & 4-Corner Perspective Scanner state
 let cropperInstance = null;
 let cropperScaleX = 1;
 let currentCropTarget = { studentId: null, field: null }; // field: 'photoData' | 'docData'
+let activeCropMode = "rect"; // 'perspective' | 'rect'
+let currentCropRawSrc = "";
+let perspSourceCanvas = null;
+let perspCorners = [
+  { x: 0.08, y: 0.08 },
+  { x: 0.92, y: 0.08 },
+  { x: 0.92, y: 0.92 },
+  { x: 0.08, y: 0.92 }
+];
+let perspDraggingIdx = -1;
+let perspPreviewVisible = false;
+let perspEventsBound = false;
 
 // Print layout & evidence ordering state
 const PRINT_LAYOUT_DEFAULT = {
@@ -597,43 +609,514 @@ window.deleteStudent = async function (studentId) {
   }
 };
 
-// ==================== IMAGE CROPPER & COMPRESSION ====================
+// ==================== IMAGE CROPPER, 4-CORNER PERSPECTIVE & COMPRESSION ====================
+function solveHomography(srcPts, dstPts) {
+  // Solve 8x8 linear system mapping (dstX, dstY) -> (srcX, srcY)
+  const A = [];
+  for (let i = 0; i < 4; i++) {
+    const X = dstPts[i].x;
+    const Y = dstPts[i].y;
+    const u = srcPts[i].x;
+    const v = srcPts[i].y;
+    A.push([X, Y, 1, 0, 0, 0, -u * X, -u * Y, u]);
+    A.push([0, 0, 0, X, Y, 1, -v * X, -v * Y, v]);
+  }
+
+  for (let col = 0; col < 8; col++) {
+    let maxRow = col;
+    for (let r = col + 1; r < 8; r++) {
+      if (Math.abs(A[r][col]) > Math.abs(A[maxRow][col])) maxRow = r;
+    }
+    const tmp = A[col];
+    A[col] = A[maxRow];
+    A[maxRow] = tmp;
+
+    if (Math.abs(A[col][col]) < 1e-10) return null;
+
+    for (let r = col + 1; r < 8; r++) {
+      const factor = A[r][col] / A[col][col];
+      for (let k = col; k < 9; k++) {
+        A[r][k] -= factor * A[col][k];
+      }
+    }
+  }
+
+  const h = new Array(8).fill(0);
+  for (let i = 7; i >= 0; i--) {
+    let sum = A[i][8];
+    for (let j = i + 1; j < 8; j++) {
+      sum -= A[i][j] * h[j];
+    }
+    h[i] = sum / A[i][i];
+  }
+  return h;
+}
+
+function renderPerspectiveWarpedCanvas() {
+  if (!perspSourceCanvas) return null;
+  const sw = perspSourceCanvas.width;
+  const sh = perspSourceCanvas.height;
+  const srcPts = perspCorners.map((c) => ({ x: c.x * sw, y: c.y * sh }));
+
+  const topW = Math.hypot(srcPts[1].x - srcPts[0].x, srcPts[1].y - srcPts[0].y);
+  const botW = Math.hypot(srcPts[2].x - srcPts[3].x, srcPts[2].y - srcPts[3].y);
+  const leftH = Math.hypot(srcPts[3].x - srcPts[0].x, srcPts[3].y - srcPts[0].y);
+  const rightH = Math.hypot(srcPts[2].x - srcPts[1].x, srcPts[2].y - srcPts[1].y);
+
+  const avgW = Math.max(10, (topW + botW) / 2);
+  const avgH = Math.max(10, (leftH + rightH) / 2);
+
+  const aspectMode = document.getElementById("perspAspectSelect")?.value || "auto";
+  let targetRatio = avgW / avgH;
+  if (aspectMode === "id") targetRatio = 1.586;
+  else if (aspectMode === "doc") targetRatio = 1.414;
+  else if (aspectMode === "portrait") targetRatio = 3 / 4;
+
+  const isPhoto = currentCropTarget.field === "photoData";
+  const maxW = isPhoto ? 420 : 850;
+  const maxH = isPhoto ? 560 : 680;
+
+  let outW = maxW;
+  let outH = Math.round(outW / targetRatio);
+  if (outH > maxH) {
+    outH = maxH;
+    outW = Math.round(outH * targetRatio);
+  }
+  outW = Math.max(120, Math.min(maxW, outW));
+  outH = Math.max(120, Math.min(maxH, outH));
+
+  const dstPts = [
+    { x: 0, y: 0 },
+    { x: outW, y: 0 },
+    { x: outW, y: outH },
+    { x: 0, y: outH }
+  ];
+
+  const H = solveHomography(srcPts, dstPts);
+  if (!H) return null;
+
+  const srcCtx = perspSourceCanvas.getContext("2d", { willReadFrequently: true });
+  const srcData = srcCtx.getImageData(0, 0, sw, sh).data;
+
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const outCtx = outCanvas.getContext("2d");
+  const outImg = outCtx.createImageData(outW, outH);
+  const dst = outImg.data;
+
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = H;
+  for (let y = 0; y < outH; y++) {
+    for (let x = 0; x < outW; x++) {
+      const denom = h6 * x + h7 * y + 1;
+      const sx = (h0 * x + h1 * y + h2) / denom;
+      const sy = (h3 * x + h4 * y + h5) / denom;
+
+      const dstIdx = (y * outW + x) * 4;
+      if (sx < 0 || sx >= sw - 1 || sy < 0 || sy >= sh - 1) {
+        dst[dstIdx] = 255;
+        dst[dstIdx + 1] = 255;
+        dst[dstIdx + 2] = 255;
+        dst[dstIdx + 3] = 255;
+        continue;
+      }
+
+      const x0 = sx | 0;
+      const y0 = sy | 0;
+      const fx = sx - x0;
+      const fy = sy - y0;
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+
+      const i00 = (y0 * sw + x0) * 4;
+      const i10 = i00 + 4;
+      const i01 = i00 + sw * 4;
+      const i11 = i01 + 4;
+
+      dst[dstIdx] = (srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11) | 0;
+      dst[dstIdx + 1] = (srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11) | 0;
+      dst[dstIdx + 2] = (srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11) | 0;
+      dst[dstIdx + 3] = 255;
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  return outCanvas;
+}
+
+function drawPerspCanvas() {
+  const canvas = document.getElementById("perspCanvas");
+  if (!canvas || !perspSourceCanvas) return;
+
+  const maxDispW = 560;
+  const maxDispH = 420;
+  const scale = Math.min(maxDispW / perspSourceCanvas.width, maxDispH / perspSourceCanvas.height, 1);
+  const dw = Math.max(200, Math.round(perspSourceCanvas.width * scale));
+  const dh = Math.max(150, Math.round(perspSourceCanvas.height * scale));
+
+  if (canvas.width !== dw || canvas.height !== dh) {
+    canvas.width = dw;
+    canvas.height = dh;
+  }
+
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, dw, dh);
+  ctx.drawImage(perspSourceCanvas, 0, 0, dw, dh);
+
+  const pts = perspCorners.map((c) => ({ x: c.x * dw, y: c.y * dh }));
+
+  // Dim region outside the 4-corner polygon
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, dw, dh);
+  ctx.moveTo(pts[0].x, pts[0].y);
+  ctx.lineTo(pts[1].x, pts[1].y);
+  ctx.lineTo(pts[2].x, pts[2].y);
+  ctx.lineTo(pts[3].x, pts[3].y);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  ctx.fill("evenodd");
+  ctx.restore();
+
+  // Subtle 3x3 alignment grid lines
+  ctx.save();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  for (const t of [1 / 3, 2 / 3]) {
+    const topX = pts[0].x + (pts[1].x - pts[0].x) * t;
+    const topY = pts[0].y + (pts[1].y - pts[0].y) * t;
+    const botX = pts[3].x + (pts[2].x - pts[3].x) * t;
+    const botY = pts[3].y + (pts[2].y - pts[3].y) * t;
+    ctx.beginPath();
+    ctx.moveTo(topX, topY);
+    ctx.lineTo(botX, botY);
+    ctx.stroke();
+
+    const leftX = pts[0].x + (pts[3].x - pts[0].x) * t;
+    const leftY = pts[0].y + (pts[3].y - pts[0].y) * t;
+    const rightX = pts[1].x + (pts[2].x - pts[1].x) * t;
+    const rightY = pts[1].y + (pts[2].y - pts[1].y) * t;
+    ctx.beginPath();
+    ctx.moveTo(leftX, leftY);
+    ctx.lineTo(rightX, rightY);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Orange polygon outline
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  ctx.lineTo(pts[1].x, pts[1].y);
+  ctx.lineTo(pts[2].x, pts[2].y);
+  ctx.lineTo(pts[3].x, pts[3].y);
+  ctx.closePath();
+  ctx.strokeStyle = "#f97316";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.restore();
+
+  // 4 draggable corner handles
+  pts.forEach((p, idx) => {
+    const isActive = idx === perspDraggingIdx;
+    const r = isActive ? 14 : 11;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = isActive ? "#ea580c" : "rgba(234, 88, 12, 0.9)";
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(idx + 1), p.x, p.y);
+    ctx.restore();
+  });
+
+  // Magnifier loupe while dragging a corner
+  if (perspDraggingIdx >= 0 && perspDraggingIdx < 4) {
+    const corner = perspCorners[perspDraggingIdx];
+    const loupeR = 46;
+    const pad = 12;
+    const lx = corner.x < 0.5 ? dw - loupeR - pad : loupeR + pad;
+    const ly = loupeR + pad;
+
+    const srcX = corner.x * perspSourceCanvas.width;
+    const srcY = corner.y * perspSourceCanvas.height;
+    const zoom = 2.2;
+    const sampleHalf = (loupeR / zoom) * (perspSourceCanvas.width / dw);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(lx - loupeR, ly - loupeR, loupeR * 2, loupeR * 2);
+    ctx.drawImage(
+      perspSourceCanvas,
+      srcX - sampleHalf,
+      srcY - sampleHalf,
+      sampleHalf * 2,
+      sampleHalf * 2,
+      lx - loupeR,
+      ly - loupeR,
+      loupeR * 2,
+      loupeR * 2
+    );
+    ctx.strokeStyle = "#f97316";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(lx - 14, ly);
+    ctx.lineTo(lx + 14, ly);
+    ctx.moveTo(lx, ly - 14);
+    ctx.lineTo(lx, ly + 14);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
+    ctx.strokeStyle = "#f97316";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function bindPerspCanvasEvents() {
+  if (perspEventsBound) return;
+  const canvas = document.getElementById("perspCanvas");
+  if (!canvas) return;
+  perspEventsBound = true;
+
+  const getNormCoords = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+    return {
+      x: Math.max(0.005, Math.min(0.995, nx)),
+      y: Math.max(0.005, Math.min(0.995, ny)),
+      rect
+    };
+  };
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const { rect } = getNormCoords(e);
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+
+    let bestIdx = -1;
+    let bestDist = 36; // generous touch hit target
+    perspCorners.forEach((c, idx) => {
+      const cx = c.x * rect.width;
+      const cy = c.y * rect.height;
+      const d = Math.hypot(px - cx, py - cy);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = idx;
+      }
+    });
+
+    if (bestIdx >= 0) {
+      perspDraggingIdx = bestIdx;
+      canvas.setPointerCapture(e.pointerId);
+      drawPerspCanvas();
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (perspDraggingIdx < 0) return;
+    const { x, y } = getNormCoords(e);
+    perspCorners[perspDraggingIdx] = { x, y };
+    drawPerspCanvas();
+  });
+
+  const endDrag = () => {
+    if (perspDraggingIdx >= 0) {
+      perspDraggingIdx = -1;
+      drawPerspCanvas();
+    }
+  };
+  canvas.addEventListener("pointerup", endDrag);
+  canvas.addEventListener("pointercancel", endDrag);
+}
+
+function initPerspFromImageSrc(imgSrc) {
+  const img = new Image();
+  img.onload = function () {
+    const maxDim = 1400;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = w;
+    srcCanvas.height = h;
+    const ctx = srcCanvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    perspSourceCanvas = srcCanvas;
+
+    if (activeCropMode === "perspective") {
+      drawPerspCanvas();
+    }
+  };
+  img.src = imgSrc;
+}
+
+window.resetPerspCorners = function () {
+  perspCorners = [
+    { x: 0.08, y: 0.08 },
+    { x: 0.92, y: 0.08 },
+    { x: 0.92, y: 0.92 },
+    { x: 0.08, y: 0.92 }
+  ];
+  window.togglePerspPreview(false);
+  drawPerspCanvas();
+};
+
+window.rotatePerspSource = function (deg) {
+  if (!perspSourceCanvas) return;
+  const oldC = perspSourceCanvas;
+  const newC = document.createElement("canvas");
+  const isRightAngle = Math.abs(deg) % 180 === 90;
+  newC.width = isRightAngle ? oldC.height : oldC.width;
+  newC.height = isRightAngle ? oldC.width : oldC.height;
+
+  const ctx = newC.getContext("2d");
+  ctx.translate(newC.width / 2, newC.height / 2);
+  ctx.rotate((deg * Math.PI) / 180);
+  ctx.drawImage(oldC, -oldC.width / 2, -oldC.height / 2);
+  perspSourceCanvas = newC;
+
+  window.resetPerspCorners();
+};
+
+window.onPerspAspectChange = function () {
+  if (perspPreviewVisible) {
+    window.togglePerspPreview(true);
+  }
+};
+
+window.togglePerspPreview = function (forceState) {
+  const nextState = typeof forceState === "boolean" ? forceState : !perspPreviewVisible;
+  perspPreviewVisible = nextState;
+
+  const stageWrap = document.getElementById("perspStageWrap");
+  const prevWrap = document.getElementById("perspPreviewWrap");
+  const btn = document.getElementById("perspPreviewBtn");
+
+  if (perspPreviewVisible) {
+    const warped = renderPerspectiveWarpedCanvas();
+    if (!warped) {
+      alert("ตำแหน่งมุมซ้อนทับหรือไขว้กัน กรุณาลากมุมทั้ง 4 ให้เป็นรูปสี่เหลี่ยมแล้วลองใหม่ครับ");
+      perspPreviewVisible = false;
+      return;
+    }
+    document.getElementById("perspPreviewImg").src = warped.toDataURL("image/jpeg", 0.85);
+    stageWrap?.classList.add("hidden");
+    prevWrap?.classList.remove("hidden");
+    if (btn) btn.textContent = "📐 กลับไปแก้ 4 มุม";
+  } else {
+    prevWrap?.classList.add("hidden");
+    if (activeCropMode === "perspective") stageWrap?.classList.remove("hidden");
+    if (btn) btn.textContent = "👁️ ดูภาพหลังดึงตรง";
+  }
+};
+
+function getRectAspectForTarget() {
+  if (currentCropTarget.field === "photoData") return 3 / 4;
+  const std = studentsList.find((s) => s.id === currentCropTarget.studentId);
+  return std?.docType === "บัตรประจำตัวประชาชน" ? 1.586 : 1.414;
+}
+
+function initRectCropper() {
+  const imgEl = document.getElementById("cropImagePreview");
+  if (!imgEl || !currentCropRawSrc) return;
+  imgEl.src = currentCropRawSrc;
+  if (cropperInstance) cropperInstance.destroy();
+  cropperInstance = new Cropper(imgEl, {
+    aspectRatio: getRectAspectForTarget(),
+    viewMode: 1,
+    autoCropArea: 0.92,
+    responsive: true
+  });
+}
+
+window.setCropMode = function (mode) {
+  activeCropMode = mode === "perspective" ? "perspective" : "rect";
+  perspPreviewVisible = false;
+
+  const isPersp = activeCropMode === "perspective";
+  const bPersp = document.getElementById("cropModeBtnPersp");
+  const bRect = document.getElementById("cropModeBtnRect");
+
+  if (bPersp && bRect) {
+    bPersp.className = `px-3 py-1 rounded-lg text-xs font-bold transition ${
+      isPersp ? "bg-orange-600 text-white shadow-sm" : "bg-white border border-zinc-300 text-zinc-700 hover:bg-zinc-50"
+    }`;
+    bRect.className = `px-3 py-1 rounded-lg text-xs font-bold transition ${
+      !isPersp ? "bg-orange-600 text-white shadow-sm" : "bg-white border border-zinc-300 text-zinc-700 hover:bg-zinc-50"
+    }`;
+  }
+
+  document.getElementById("perspStageWrap")?.classList.toggle("hidden", !isPersp);
+  document.getElementById("perspPreviewWrap")?.classList.add("hidden");
+  document.getElementById("rectStageWrap")?.classList.toggle("hidden", isPersp);
+  document.getElementById("perspToolbar")?.classList.toggle("hidden", !isPersp);
+  document.getElementById("rectToolbar")?.classList.toggle("hidden", isPersp);
+
+  const prevBtn = document.getElementById("perspPreviewBtn");
+  if (prevBtn) prevBtn.textContent = "👁️ ดูภาพหลังดึงตรง";
+
+  if (isPersp) {
+    bindPerspCanvasEvents();
+    drawPerspCanvas();
+  } else {
+    initRectCropper();
+  }
+};
+
 function openCropperWithSrc(imgSrc, studentId, field) {
   const std = studentsList.find((s) => s.id === studentId);
   currentCropTarget = { studentId, field };
+  currentCropRawSrc = imgSrc;
   cropperScaleX = 1;
+  perspSourceCanvas = null;
+  perspPreviewVisible = false;
+  perspCorners = [
+    { x: 0.08, y: 0.08 },
+    { x: 0.92, y: 0.08 },
+    { x: 0.92, y: 0.92 },
+    { x: 0.08, y: 0.92 }
+  ];
 
-  const imgEl = document.getElementById("cropImagePreview");
-  imgEl.src = imgSrc;
-
-  let aspect = NaN;
+  const perspSelect = document.getElementById("perspAspectSelect");
   if (field === "photoData") {
-    aspect = 3 / 4;
     document.getElementById("cropModalTitle").textContent = `✂️ ครอปรูปถ่ายหน้าตรง: ${std?.shortName || ""}`;
-    document.getElementById("cropModalSubtitle").textContent = "ล็อกสัดส่วนมาตรฐาน 3:4 สำหรับติดใบลงทะเบียน (หมุน/พลิก/ซูมได้)";
+    document.getElementById("cropModalSubtitle").textContent = "ล็อกสัดส่วนมาตรฐาน 3:4 หรือสลับไปดึง 4 มุมได้";
+    if (perspSelect) perspSelect.value = "portrait";
   } else {
     const docType = std?.docType || "บัตรประจำตัวประชาชน";
-    if (docType === "บัตรประจำตัวประชาชน") {
-      aspect = 1.586;
-      document.getElementById("cropModalSubtitle").textContent = "สัดส่วนบัตรประจำตัวประชาชน (1.58:1) — ปรับเป็นอิสระหรือหมุนภาพได้";
-    } else {
-      aspect = 1.414;
-      document.getElementById("cropModalSubtitle").textContent = `จัดกรอบสำหรับ "${docType}" (เลือกสัดส่วนหรือปรับอิสระได้)`;
-    }
-    document.getElementById("cropModalTitle").textContent = `✂️ ครอปหลักฐาน (${docType}): ${std?.shortName || ""}`;
+    document.getElementById("cropModalTitle").textContent = `📐 แก้ภาพเอียง & ครอป (${docType}): ${std?.shortName || ""}`;
+    document.getElementById("cropModalSubtitle").textContent = "ลากหมุด 4 มุมให้ตรงขอบเอกสาร แล้วกดบันทึกหรือสลับเป็นครอปสี่เหลี่ยมได้";
+    if (perspSelect) perspSelect.value = docType === "บัตรประจำตัวประชาชน" ? "id" : "auto";
   }
 
   const modal = document.getElementById("cropModal");
   modal.classList.remove("hidden");
   modal.classList.add("flex");
 
-  if (cropperInstance) cropperInstance.destroy();
-  cropperInstance = new Cropper(imgEl, {
-    aspectRatio: aspect,
-    viewMode: 1,
-    autoCropArea: 0.92,
-    responsive: true
-  });
+  initPerspFromImageSrc(imgSrc);
+  window.setCropMode(field === "docData" ? "perspective" : "rect");
 }
 
 window.handleFileSelect = function (event, studentId, field) {
@@ -701,6 +1184,8 @@ window.closeCropModal = function () {
   const modal = document.getElementById("cropModal");
   modal.classList.add("hidden");
   modal.classList.remove("flex");
+  perspDraggingIdx = -1;
+  perspPreviewVisible = false;
   if (cropperInstance) {
     cropperInstance.destroy();
     cropperInstance = null;
@@ -708,23 +1193,31 @@ window.closeCropModal = function () {
 };
 
 window.saveCroppedImage = async function () {
-  if (!cropperInstance) return;
   const btn = document.getElementById("saveCropBtn");
   btn.disabled = true;
   btn.textContent = "⏳ กำลังบีบอัดและบันทึก...";
 
   try {
-    const isPhoto = currentCropTarget.field === "photoData";
-    const maxW = isPhoto ? 420 : 850;
-    const maxH = isPhoto ? 560 : 680;
-
-    const canvas = cropperInstance.getCroppedCanvas({
-      maxWidth: maxW,
-      maxHeight: maxH,
-      fillColor: "#ffffff",
-      imageSmoothingEnabled: true,
-      imageSmoothingQuality: "high"
-    });
+    let canvas = null;
+    if (activeCropMode === "perspective") {
+      canvas = renderPerspectiveWarpedCanvas();
+      if (!canvas) {
+        alert("กรุณารอภาพโหลดให้เสร็จหรือปรับมุมทั้ง 4 ไม่ให้ทับกันแล้วลองใหม่ครับ");
+        return;
+      }
+    } else {
+      if (!cropperInstance) return;
+      const isPhoto = currentCropTarget.field === "photoData";
+      const maxW = isPhoto ? 420 : 850;
+      const maxH = isPhoto ? 560 : 680;
+      canvas = cropperInstance.getCroppedCanvas({
+        maxWidth: maxW,
+        maxHeight: maxH,
+        fillColor: "#ffffff",
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high"
+      });
+    }
 
     const compressedBase64 = canvas.toDataURL("image/jpeg", 0.78);
     const updateObj = {};
