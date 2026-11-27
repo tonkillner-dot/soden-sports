@@ -59,6 +59,12 @@
       display: block;
     }
 
+    :root {
+      --ev-id-h: 54mm;
+      --ev-id-img-h: 46mm;
+      --portrait-pos: center;
+    }
+
     .evidence-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -66,7 +72,7 @@
     }
 
     .ev-card-id {
-      height: 54mm;
+      height: var(--ev-id-h, 54mm);
       box-sizing: border-box;
       display: flex;
       flex-direction: column;
@@ -79,7 +85,7 @@
 
     .ev-img-id {
       width: 73mm;
-      height: 46mm;
+      height: var(--ev-id-img-h, 46mm);
       max-width: 100%;
       margin: 0 auto;
       object-fit: contain;
@@ -136,6 +142,9 @@
       gap: 3mm;
       margin-top: 2mm;
     }
+    .portrait-grid-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
     .portrait-grid-4 {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
@@ -152,10 +161,20 @@
       align-items: center;
       text-align: center;
     }
+    .portrait-img-xl {
+      width: 34mm;
+      height: 45mm;
+      object-fit: cover;
+      object-position: var(--portrait-pos, center);
+      border: 1px solid #e4e4e7;
+      border-radius: 2px;
+      background: #f4f4f5;
+    }
     .portrait-img-lg {
       width: 30mm;
       height: 40mm;
       object-fit: cover;
+      object-position: var(--portrait-pos, center);
       border: 1px solid #e4e4e7;
       border-radius: 2px;
       background: #f4f4f5;
@@ -164,6 +183,7 @@
       width: 26mm;
       height: 34.5mm;
       object-fit: cover;
+      object-position: var(--portrait-pos, center);
       border: 1px solid #e4e4e7;
       border-radius: 2px;
       background: #f4f4f5;
@@ -288,10 +308,15 @@
         </div>
       </div>
 
-      <!-- Class Filter Buttons -->
-      <div class="bg-white p-3 rounded-xl border border-zinc-200 shadow-sm flex flex-wrap items-center gap-2">
-        <span class="text-sm font-bold text-zinc-700 mr-1">เลือกชั้นเรียน:</span>
-        <div id="classFilterButtons" class="flex flex-wrap gap-1.5"></div>
+      <!-- Class Filter Buttons & Add Student -->
+      <div class="bg-white p-3 rounded-xl border border-zinc-200 shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm font-bold text-zinc-700 mr-1">เลือกชั้นเรียน:</span>
+          <div id="classFilterButtons" class="flex flex-wrap gap-1.5"></div>
+        </div>
+        <button onclick="openStudentModal()" class="px-3.5 py-1.5 rounded-lg text-sm font-bold bg-orange-600 text-white hover:bg-orange-700 shadow-sm flex items-center gap-1">
+          ➕ เพิ่มนักเรียนใหม่
+        </button>
       </div>
 
       <!-- Student Cards Grid -->
@@ -542,6 +567,61 @@
           <span class="px-2 py-0.5 rounded font-bold text-white" style="background:#ea580c">รุ่น 10 ปี: ส้ม</span>
           <span class="px-2 py-0.5 rounded font-bold text-white" style="background:#15803d">รุ่น 12 ปี: เขียว</span>
         </div>
+
+        <!-- Document Layout & Placement Editor -->
+        <div class="pt-2.5 border-t border-zinc-200 bg-orange-50/60 -mx-3 -mb-3 px-3 py-2.5 rounded-b-xl space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs sm:text-sm font-bold text-orange-900">⚙️ แก้ไขการจัดวางเอกสารก่อนพิมพ์ (ปรับขนาด-ตำแหน่ง-เรียงหลักฐานได้ทันที)</span>
+            <button onclick="resetPrintLayoutConfig()" class="text-xs px-2.5 py-1 rounded-lg bg-white border border-orange-300 text-orange-800 hover:bg-orange-100 font-semibold">
+              ↺ คืนค่าเริ่มต้น
+            </button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-xs">
+            <label class="flex flex-col gap-0.5">
+              <span class="font-semibold text-zinc-600">ขนาดรูปหน้านักกีฬา:</span>
+              <select id="printPortraitSize" onchange="updatePrintLayoutConfig()" class="border border-zinc-300 rounded-lg px-2 py-1 bg-white font-medium">
+                <option value="auto">อัตโนมัติ (แนะนำ)</option>
+                <option value="md">กลาง (26×34.5 มม.)</option>
+                <option value="lg">ใหญ่ (30×40 มม.)</option>
+                <option value="xl">ใหญ่มาก (34×45 มม.)</option>
+              </select>
+            </label>
+            <label class="flex flex-col gap-0.5">
+              <span class="font-semibold text-zinc-600">จำนวนคอลัมน์รูปหน้า:</span>
+              <select id="printPortraitCols" onchange="updatePrintLayoutConfig()" class="border border-zinc-300 rounded-lg px-2 py-1 bg-white font-medium">
+                <option value="auto">อัตโนมัติ (4-5 รูป/แถว)</option>
+                <option value="3">3 รูป/แถว</option>
+                <option value="4">4 รูป/แถว</option>
+                <option value="5">5 รูป/แถว</option>
+              </select>
+            </label>
+            <label class="flex flex-col gap-0.5">
+              <span class="font-semibold text-zinc-600">ตำแหน่งภาพใบหน้า:</span>
+              <select id="printPortraitPos" onchange="updatePrintLayoutConfig()" class="border border-zinc-300 rounded-lg px-2 py-1 bg-white font-medium">
+                <option value="center">กึ่งกลาง</option>
+                <option value="top">เน้นด้านบน (ศีรษะ)</option>
+                <option value="bottom">เน้นด้านล่าง</option>
+              </select>
+            </label>
+            <label class="flex flex-col gap-0.5">
+              <span class="font-semibold text-zinc-600">ความสูงกรอบบัตร ปชช.:</span>
+              <select id="printIdCardSize" onchange="updatePrintLayoutConfig()" class="border border-zinc-300 rounded-lg px-2 py-1 bg-white font-medium">
+                <option value="normal">ปกติ 54 มม. (8 ใบ/หน้า)</option>
+                <option value="compact">กะทัดรัด 48 มม.</option>
+                <option value="large">ใหญ่ 60 มม. (6 ใบ/หน้า)</option>
+              </select>
+            </label>
+            <label class="flex flex-col gap-0.5">
+              <span class="font-semibold text-zinc-600">ตำแหน่งเซ็นรับรอง ผอ.:</span>
+              <select id="printSigAlign" onchange="updatePrintLayoutConfig()" class="border border-zinc-300 rounded-lg px-2 py-1 bg-white font-medium">
+                <option value="right">ชิดขวา (ค่าเริ่มต้น)</option>
+                <option value="center">กึ่งกลาง</option>
+                <option value="left">ชิดซ้าย</option>
+              </select>
+            </label>
+          </div>
+          <p class="text-[11px] text-zinc-500">💡 บนตัวอย่างกระดาษ A4 ด้านล่าง สามารถกดปุ่ม <b>✂️ ครอป</b>, เปลี่ยนชนิดเอกสาร (บัตร/ทะเบียนบ้าน/ใบเกิด) หรือกด <b>◀ ▶</b> สลับลำดับบัตรได้โดยตรง (ปุ่มจะไม่ติดไปตอนสั่งพิมพ์)</p>
+        </div>
       </div>
 
       <!-- A4 Pages Output -->
@@ -612,13 +692,26 @@
         <img id="cropImagePreview" class="max-w-full max-h-[55vh]" alt="Preview">
       </div>
 
-      <div class="p-3 bg-zinc-50 border-t border-zinc-200 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex gap-1.5">
-          <button onclick="rotateCropper(-90)" class="px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ หมุนซ้าย</button>
-          <button onclick="rotateCropper(90)" class="px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↻ หมุนขวา</button>
-          <button onclick="setCropAspect('free')" class="px-3 py-1.5 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">อิสระ</button>
+      <div class="p-3 bg-zinc-50 border-t border-zinc-200 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
+          <div class="flex flex-wrap gap-1">
+            <button onclick="rotateCropper(-90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ -90°</button>
+            <button onclick="rotateCropper(90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↻ +90°</button>
+            <button onclick="rotateCropper(-5)" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">⟲ -5°</button>
+            <button onclick="rotateCropper(5)" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">⟳ +5°</button>
+            <button onclick="flipCropperX()" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↔️ พลิก</button>
+            <button onclick="zoomCropper(0.1)" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">🔍+</button>
+            <button onclick="zoomCropper(-0.1)" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">🔍-</button>
+            <button onclick="resetCropper()" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ รีเซ็ต</button>
+          </div>
+          <div class="flex flex-wrap gap-1">
+            <button onclick="setCropAspect('portrait')" class="px-2 py-1 bg-orange-50 border border-orange-200 text-orange-800 rounded-lg text-xs font-semibold hover:bg-orange-100">3:4 หน้าตรง</button>
+            <button onclick="setCropAspect('id')" class="px-2 py-1 bg-orange-50 border border-orange-200 text-orange-800 rounded-lg text-xs font-semibold hover:bg-orange-100">บัตร ปชช.</button>
+            <button onclick="setCropAspect('doc')" class="px-2 py-1 bg-orange-50 border border-orange-200 text-orange-800 rounded-lg text-xs font-semibold hover:bg-orange-100">ทะเบียนบ้าน/A4</button>
+            <button onclick="setCropAspect('free')" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">อิสระ</button>
+          </div>
         </div>
-        <div class="flex gap-2">
+        <div class="flex justify-end gap-2 pt-1 border-t border-zinc-200">
           <button onclick="closeCropModal()" class="px-4 py-1.5 bg-zinc-200 text-zinc-700 rounded-lg text-sm font-semibold">ยกเลิก</button>
           <button id="saveCropBtn" onclick="saveCroppedImage()" class="px-4 py-1.5 bg-orange-600 text-white rounded-lg text-sm font-bold hover:bg-orange-700">💾 บันทึกรูปลงระบบ</button>
         </div>
@@ -682,9 +775,98 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL: ADD / EDIT STUDENT ==================== -->
+  <div id="studentModal" class="no-print fixed inset-0 bg-black/60 z-50 hidden items-center justify-center p-3 sm:p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+      <div class="master-banner rounded-none px-5 py-3 flex justify-between items-center">
+        <div>
+          <h3 id="studentModalTitle" class="font-bold text-lg text-white">➕ เพิ่มรายชื่อนักเรียนใหม่</h3>
+          <p class="text-xs text-orange-100">ข้อมูลจะซิงก์เข้าทุกหน้าและทุกเครื่องทันที</p>
+        </div>
+        <button onclick="closeStudentModal()" class="text-white/80 hover:text-white text-2xl font-bold px-2">&times;</button>
+      </div>
+
+      <div class="p-4 overflow-auto space-y-3 text-sm">
+        <input type="hidden" id="stdEditId">
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">คำนำหน้า *</span>
+            <select id="stdTitle" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 bg-white font-medium">
+              <option value="เด็กชาย">เด็กชาย</option>
+              <option value="เด็กหญิง">เด็กหญิง</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">ชื่อ *</span>
+            <input id="stdFirstName" type="text" placeholder="เช่น ธนดล" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-500">
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">นามสกุล *</span>
+            <input id="stdLastName" type="text" placeholder="เช่น หน่อท้าว" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-500">
+          </label>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">ชั้นเรียน *</span>
+            <select id="stdClassName" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 bg-white font-medium">
+              <option value="อ.2">อ.2</option>
+              <option value="อ.3">อ.3</option>
+              <option value="ป.1">ป.1</option>
+              <option value="ป.2">ป.2</option>
+              <option value="ป.3">ป.3</option>
+              <option value="ป.4">ป.4</option>
+              <option value="ป.5">ป.5</option>
+              <option value="ป.6">ป.6</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">เลขที่</span>
+            <input id="stdClassNo" type="number" min="1" placeholder="เช่น 1" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-500">
+          </label>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">วัน/เดือน/ปีเกิด (พ.ศ.)</span>
+            <input id="stdDob" type="text" placeholder="เช่น 15 พ.ค 2561" oninput="onStudentDobInput()" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-500">
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700 flex items-center justify-between">
+              <span>ปี พ.ศ. เกิด</span>
+              <span id="stdAgeGroupPreview" class="text-[11px] px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 font-bold">รุ่น 12 ปี</span>
+            </span>
+            <input id="stdBirthYear" type="number" min="2550" max="2568" placeholder="เช่น 2561" oninput="updateStudentAgePreview()" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-500">
+          </label>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">เลขประจำตัวประชาชน 13 หลัก</span>
+            <input id="stdCitizenId" type="text" maxlength="13" placeholder="เช่น 1559900812356" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-500">
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-bold text-zinc-700">ประเภทหลักฐานเริ่มต้น</span>
+            <select id="stdDocType" class="border border-zinc-300 rounded-lg px-2.5 py-1.5 bg-white font-medium">
+              <option value="บัตรประจำตัวประชาชน">บัตรประจำตัวประชาชน</option>
+              <option value="สำเนาทะเบียนบ้าน">สำเนาทะเบียนบ้าน</option>
+              <option value="สูติบัตร">สูติบัตร (ใบเกิด)</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="p-3 bg-zinc-50 border-t border-zinc-200 flex justify-end gap-2">
+        <button onclick="closeStudentModal()" class="px-4 py-1.5 bg-zinc-200 text-zinc-700 rounded-lg text-sm font-semibold">ยกเลิก</button>
+        <button id="saveStudentBtn" onclick="saveStudentForm()" class="px-5 py-1.5 bg-orange-600 text-white rounded-lg text-sm font-bold hover:bg-orange-700 shadow">💾 บันทึกข้อมูลนักเรียน</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toastMsg" class="no-print fixed bottom-5 right-5 z-50 hidden bg-zinc-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border-l-4 border-orange-500"></div>
 
-  <script type="module" src="./app.js?v=2569-5"></script>
+  <script type="module" src="./app.js?v=2569-6"></script>
 </body>
 </html>

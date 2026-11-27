@@ -2,11 +2,13 @@ import {
   db,
   collection,
   doc,
+  setDoc,
   updateDoc,
+  deleteDoc,
   onSnapshot,
   writeBatch,
   getDocs
-} from "./firebase-config.js";
+} from "./firebase-config.js?v=2569-6";
 import { INITIAL_STUDENTS, INITIAL_EVENTS } from "./data.js";
 
 // ==================== GLOBAL STATE ====================
@@ -19,7 +21,20 @@ let activeResultFilter = "all";
 
 // Cropper state
 let cropperInstance = null;
+let cropperScaleX = 1;
 let currentCropTarget = { studentId: null, field: null }; // field: 'photoData' | 'docData'
+
+// Print layout & evidence ordering state
+const PRINT_LAYOUT_DEFAULT = {
+  portraitSize: "auto",
+  portraitCols: "auto",
+  portraitPos: "center",
+  idCardSize: "normal",
+  sigAlign: "right"
+};
+let printLayoutConfig = loadJsonStorage("soden_print_layout_v1", { ...PRINT_LAYOUT_DEFAULT });
+let evidenceOrderMap = loadJsonStorage("soden_evidence_order_v1", {});
+let lastRenderedOrderByPkg = {};
 
 // Lineup Modal state
 let currentEditingEvent = null;
@@ -72,6 +87,25 @@ const AGE_PRINT_THEMES = {
 };
 
 // ==================== HELPERS ====================
+function loadJsonStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function calcMinAgeGroup(birthYear) {
+  const y = Number(birthYear);
+  if (!y || Number.isNaN(y)) return 12;
+  const age = 2569 - y;
+  if (age <= 6) return 6;
+  if (age <= 8) return 8;
+  if (age <= 10) return 10;
+  return 12;
+}
+
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -121,6 +155,7 @@ function initTeacherNameInput() {
 // ==================== INIT & FIREBASE SYNC ====================
 async function initApp() {
   initTeacherNameInput();
+  initPrintLayoutControls();
 
   window.addEventListener("afterprint", () => {
     document.body.dataset.printTarget = "a4";
@@ -291,18 +326,22 @@ function renderUploadTab() {
 
       return `
       <div class="bg-white rounded-xl border ${isComplete ? "border-emerald-300" : "border-zinc-200"} shadow-sm overflow-hidden flex flex-col">
-        <div class="px-4 py-2.5 ${isComplete ? "bg-emerald-50" : "bg-zinc-50"} border-b border-zinc-200 flex justify-between items-center">
-          <div>
-            <div class="font-bold text-zinc-900 text-base">${escapeHtml(s.fullName)}</div>
-            <div class="text-xs text-zinc-500">ชั้น ${escapeHtml(s.className)} เลขที่ ${escapeHtml(s.classNo)} • เกิด ${escapeHtml(s.dob)} (เกณฑ์ ${s.minAgeGroup} ปี)</div>
+        <div class="px-3.5 py-2.5 ${isComplete ? "bg-emerald-50" : "bg-zinc-50"} border-b border-zinc-200 flex justify-between items-start gap-2">
+          <div class="min-w-0">
+            <div class="font-bold text-zinc-900 text-base truncate">${escapeHtml(s.fullName)}</div>
+            <div class="text-xs text-zinc-500">ชั้น ${escapeHtml(s.className)} เลขที่ ${escapeHtml(s.classNo)} • เกิด ${escapeHtml(s.dob || "-")} (เกณฑ์ ${s.minAgeGroup} ปี)</div>
           </div>
-          <span class="text-xs font-bold px-2 py-1 rounded-full ${
-            isComplete
-              ? "bg-emerald-100 text-emerald-800"
-              : "bg-amber-100 text-amber-800"
-          }">
-            ${isComplete ? "🟢 ครบแล้ว" : "🟡 รออัปโหลด"}
-          </span>
+          <div class="flex items-center gap-1 flex-shrink-0">
+            <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${
+              isComplete
+                ? "bg-emerald-100 text-emerald-800"
+                : "bg-amber-100 text-amber-800"
+            }">
+              ${isComplete ? "🟢 ครบ" : "🟡 รอ"}
+            </span>
+            <button onclick="openStudentModal('${s.id}')" title="แก้ไขข้อมูลนักเรียน" class="px-1.5 py-0.5 text-xs rounded border border-zinc-300 bg-white hover:bg-orange-50 text-zinc-700 hover:text-orange-700 font-semibold">✏️</button>
+            <button onclick="deleteStudent('${s.id}')" title="ลบรายชื่อนักเรียน" class="px-1.5 py-0.5 text-xs rounded border border-red-200 bg-white hover:bg-red-50 text-red-600 font-semibold">🗑️</button>
+          </div>
         </div>
 
         <div class="p-3.5 grid grid-cols-2 gap-3 flex-1">
@@ -320,6 +359,14 @@ function renderUploadTab() {
               ${hasPhoto ? "🔄 เปลี่ยนรูป" : "📷 ถ่าย / เลือกรูป"}
               <input type="file" accept="image/*" class="hidden" onchange="handleFileSelect(event, '${s.id}', 'photoData')">
             </label>
+            ${
+              hasPhoto
+                ? `<div class="w-full flex gap-1">
+                    <button onclick="openRecropModal('${s.id}', 'photoData')" class="flex-1 bg-white hover:bg-orange-50 text-orange-700 border border-orange-200 rounded py-1 text-[11px] font-semibold">✂️ ครอป/หมุน</button>
+                    <button onclick="clearStudentImage('${s.id}', 'photoData')" class="px-2 bg-white hover:bg-red-50 text-red-600 border border-red-200 rounded py-1 text-[11px] font-semibold" title="ลบรูปถ่าย">🗑️</button>
+                   </div>`
+                : ""
+            }
           </div>
 
           <!-- Evidence Box -->
@@ -342,6 +389,14 @@ function renderUploadTab() {
               ${hasDoc ? "🔄 เปลี่ยนหลักฐาน" : "🪪 ถ่าย / เลือกเอกสาร"}
               <input type="file" accept="image/*" class="hidden" onchange="handleFileSelect(event, '${s.id}', 'docData')">
             </label>
+            ${
+              hasDoc
+                ? `<div class="w-full flex gap-1">
+                    <button onclick="openRecropModal('${s.id}', 'docData')" class="flex-1 bg-white hover:bg-zinc-100 text-zinc-700 border border-zinc-300 rounded py-1 text-[11px] font-semibold">✂️ ครอป/หมุน</button>
+                    <button onclick="clearStudentImage('${s.id}', 'docData')" class="px-2 bg-white hover:bg-red-50 text-red-600 border border-red-200 rounded py-1 text-[11px] font-semibold" title="ลบหลักฐาน">🗑️</button>
+                   </div>`
+                : ""
+            }
           </div>
         </div>
       </div>
@@ -364,58 +419,281 @@ window.updateStudentDocType = async function (studentId, newType) {
   }
 };
 
+// ==================== STUDENT CRUD (ADD / EDIT / DELETE) ====================
+window.openStudentModal = function (studentId = null) {
+  const modal = document.getElementById("studentModal");
+  if (!modal) return;
+
+  const isEdit = Boolean(studentId);
+  const st = isEdit ? studentsList.find((s) => s.id === studentId) : null;
+
+  document.getElementById("studentModalTitle").textContent = isEdit
+    ? `✏️ แก้ไขข้อมูล: ${st?.shortName || ""}`
+    : "➕ เพิ่มรายชื่อนักเรียนใหม่";
+  document.getElementById("stdEditId").value = isEdit && st ? st.id : "";
+
+  if (isEdit && st) {
+    document.getElementById("stdTitle").value = st.title || "เด็กชาย";
+    document.getElementById("stdFirstName").value = st.firstName || "";
+    document.getElementById("stdLastName").value = st.lastName || "";
+    document.getElementById("stdClassName").value = st.className || activeClassFilter;
+    document.getElementById("stdClassNo").value = st.classNo || "";
+    document.getElementById("stdDob").value = st.dob || "";
+    document.getElementById("stdBirthYear").value = st.birthYear || "";
+    document.getElementById("stdCitizenId").value = st.citizenId || "";
+    document.getElementById("stdDocType").value = st.docType || "บัตรประจำตัวประชาชน";
+  } else {
+    const clsStudents = studentsList.filter((s) => s.className === activeClassFilter);
+    const maxNo = clsStudents.reduce((m, s) => Math.max(m, Number(s.classNo) || 0), 0);
+    const defaultYearByClass = { "อ.2": 2564, "อ.3": 2563, "ป.1": 2562, "ป.2": 2561, "ป.3": 2560, "ป.4": 2559, "ป.5": 2558, "ป.6": 2557 };
+    document.getElementById("stdTitle").value = "เด็กชาย";
+    document.getElementById("stdFirstName").value = "";
+    document.getElementById("stdLastName").value = "";
+    document.getElementById("stdClassName").value = activeClassFilter;
+    document.getElementById("stdClassNo").value = String(maxNo + 1);
+    document.getElementById("stdDob").value = "";
+    document.getElementById("stdBirthYear").value = String(defaultYearByClass[activeClassFilter] || 2560);
+    document.getElementById("stdCitizenId").value = "";
+    document.getElementById("stdDocType").value = "บัตรประจำตัวประชาชน";
+  }
+
+  window.updateStudentAgePreview();
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+};
+
+window.closeStudentModal = function () {
+  const modal = document.getElementById("studentModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.classList.remove("flex");
+};
+
+window.onStudentDobInput = function () {
+  const dob = document.getElementById("stdDob")?.value || "";
+  const match = dob.match(/(25\d{2})/);
+  if (match) {
+    document.getElementById("stdBirthYear").value = match[1];
+  }
+  window.updateStudentAgePreview();
+};
+
+window.updateStudentAgePreview = function () {
+  const y = Number(document.getElementById("stdBirthYear")?.value);
+  const badge = document.getElementById("stdAgeGroupPreview");
+  if (!badge) return;
+  const ageGroup = calcMinAgeGroup(y);
+  badge.textContent = `เกณฑ์รุ่น ${ageGroup} ปี`;
+};
+
+window.saveStudentForm = async function () {
+  const editId = document.getElementById("stdEditId").value.trim();
+  const title = document.getElementById("stdTitle").value;
+  const firstName = document.getElementById("stdFirstName").value.trim();
+  const lastName = document.getElementById("stdLastName").value.trim();
+  const className = document.getElementById("stdClassName").value;
+  const classNo = document.getElementById("stdClassNo").value.trim() || "1";
+  const dob = document.getElementById("stdDob").value.trim() || "-";
+  const birthYear = Number(document.getElementById("stdBirthYear").value) || 2560;
+  const citizenId = document.getElementById("stdCitizenId").value.trim();
+  const docType = document.getElementById("stdDocType").value;
+
+  if (!firstName || !lastName) {
+    alert("กรุณากรอกชื่อและนามสกุลนักเรียนให้ครบถ้วนครับ");
+    return;
+  }
+
+  const gender = title === "เด็กหญิง" ? "หญิง" : "ชาย";
+  const shortTitle = title === "เด็กหญิง" ? "ด.ญ." : "ด.ช.";
+  const fullName = `${title} ${firstName} ${lastName}`;
+  const shortName = `${shortTitle} ${firstName} ${lastName}`;
+  const minAgeGroup = calcMinAgeGroup(birthYear);
+
+  const btn = document.getElementById("saveStudentBtn");
+  btn.disabled = true;
+  btn.textContent = "⏳ กำลังบันทึก...";
+
+  try {
+    if (editId) {
+      await updateDoc(doc(db, "students", editId), {
+        title,
+        firstName,
+        lastName,
+        fullName,
+        shortName,
+        gender,
+        className,
+        classNo,
+        dob,
+        birthYear,
+        minAgeGroup,
+        citizenId,
+        docType
+      });
+      showToast(`✅ แก้ไขข้อมูล "${shortName}" เรียบร้อยแล้ว`);
+    } else {
+      const maxOrderNo = studentsList.reduce((m, s) => Math.max(m, Number(s.no) || 0), 0);
+      const newId = `std_${Date.now()}`;
+      await setDoc(doc(db, "students", newId), {
+        id: newId,
+        no: maxOrderNo + 1,
+        className,
+        classNo,
+        studentCode: "",
+        gender,
+        title,
+        firstName,
+        lastName,
+        fullName,
+        shortName,
+        dob,
+        birthYear,
+        minAgeGroup,
+        citizenId,
+        photoData: "",
+        docData: "",
+        docType
+      });
+      activeClassFilter = className;
+      showToast(`✅ เพิ่มนักเรียน "${shortName}" เรียบร้อยแล้ว`);
+    }
+    closeStudentModal();
+  } catch (err) {
+    console.error("Save student error:", err);
+    alert("เกิดข้อผิดพลาดในการบันทึกข้อมูล กรุณาลองใหม่อีกครั้ง");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "💾 บันทึกข้อมูลนักเรียน";
+  }
+};
+
+window.deleteStudent = async function (studentId) {
+  const st = studentsList.find((s) => s.id === studentId);
+  if (!st) return;
+
+  const affectedEvents = eventsList.filter((ev) =>
+    (ev.athletes || []).some((a) => a.studentId === studentId)
+  );
+  const msg =
+    affectedEvents.length > 0
+      ? `ยืนยันการลบ "${st.fullName}" (ชั้น ${st.className}) หรือไม่?\n\n⚠️ นักเรียนคนนี้ถูกจัดตัวไว้ใน ${affectedEvents.length} รายการแข่ง ระบบจะนำชื่อออกจากรายการแข่งเหล่านั้นด้วย`
+      : `ยืนยันการลบรายชื่อ "${st.fullName}" (ชั้น ${st.className}) หรือไม่?`;
+
+  if (!confirm(msg)) return;
+
+  try {
+    const batch = writeBatch(db);
+    affectedEvents.forEach((ev) => {
+      const cleanedAthletes = (ev.athletes || []).filter((a) => a.studentId !== studentId);
+      batch.update(doc(db, "events", ev.id), { athletes: cleanedAthletes });
+    });
+    batch.delete(doc(db, "students", studentId));
+    await batch.commit();
+    showToast(`🗑️ ลบ "${st.shortName}" เรียบร้อยแล้ว`);
+  } catch (err) {
+    console.error("Delete student error:", err);
+    alert("เกิดข้อผิดพลาดในการลบ กรุณาลองใหม่อีกครั้ง");
+  }
+};
+
 // ==================== IMAGE CROPPER & COMPRESSION ====================
+function openCropperWithSrc(imgSrc, studentId, field) {
+  const std = studentsList.find((s) => s.id === studentId);
+  currentCropTarget = { studentId, field };
+  cropperScaleX = 1;
+
+  const imgEl = document.getElementById("cropImagePreview");
+  imgEl.src = imgSrc;
+
+  let aspect = NaN;
+  if (field === "photoData") {
+    aspect = 3 / 4;
+    document.getElementById("cropModalTitle").textContent = `✂️ ครอปรูปถ่ายหน้าตรง: ${std?.shortName || ""}`;
+    document.getElementById("cropModalSubtitle").textContent = "ล็อกสัดส่วนมาตรฐาน 3:4 สำหรับติดใบลงทะเบียน (หมุน/พลิก/ซูมได้)";
+  } else {
+    const docType = std?.docType || "บัตรประจำตัวประชาชน";
+    if (docType === "บัตรประจำตัวประชาชน") {
+      aspect = 1.586;
+      document.getElementById("cropModalSubtitle").textContent = "สัดส่วนบัตรประจำตัวประชาชน (1.58:1) — ปรับเป็นอิสระหรือหมุนภาพได้";
+    } else {
+      aspect = 1.414;
+      document.getElementById("cropModalSubtitle").textContent = `จัดกรอบสำหรับ "${docType}" (เลือกสัดส่วนหรือปรับอิสระได้)`;
+    }
+    document.getElementById("cropModalTitle").textContent = `✂️ ครอปหลักฐาน (${docType}): ${std?.shortName || ""}`;
+  }
+
+  const modal = document.getElementById("cropModal");
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+
+  if (cropperInstance) cropperInstance.destroy();
+  cropperInstance = new Cropper(imgEl, {
+    aspectRatio: aspect,
+    viewMode: 1,
+    autoCropArea: 0.92,
+    responsive: true
+  });
+}
+
 window.handleFileSelect = function (event, studentId, field) {
   const file = event.target.files[0];
   if (!file) return;
   event.target.value = "";
 
-  const std = studentsList.find((s) => s.id === studentId);
-  currentCropTarget = { studentId, field };
-
   const reader = new FileReader();
   reader.onload = function (e) {
-    const imgEl = document.getElementById("cropImagePreview");
-    imgEl.src = e.target.result;
-
-    let aspect = NaN;
-    if (field === "photoData") {
-      aspect = 3 / 4;
-      document.getElementById("cropModalTitle").textContent = `✂️ ครอปรูปถ่ายหน้าตรง: ${std?.shortName || ""}`;
-      document.getElementById("cropModalSubtitle").textContent = "ล็อกสัดส่วนมาตรฐาน 3:4 สำหรับติดใบลงทะเบียน";
-    } else {
-      const docType = std?.docType || "บัตรประจำตัวประชาชน";
-      if (docType === "บัตรประจำตัวประชาชน") {
-        aspect = 1.586;
-        document.getElementById("cropModalSubtitle").textContent = "ล็อกสัดส่วนบัตรประจำตัวประชาชนอัตโนมัติ (1.58:1)";
-      } else {
-        aspect = 1.414;
-        document.getElementById("cropModalSubtitle").textContent = `จัดกรอบสำหรับ "${docType}" (สามารถปรับเป็นอิสระได้)`;
-      }
-      document.getElementById("cropModalTitle").textContent = `✂️ ครอปหลักฐาน (${docType}): ${std?.shortName || ""}`;
-    }
-
-    const modal = document.getElementById("cropModal");
-    modal.classList.remove("hidden");
-    modal.classList.add("flex");
-
-    if (cropperInstance) cropperInstance.destroy();
-    cropperInstance = new Cropper(imgEl, {
-      aspectRatio: aspect,
-      viewMode: 1,
-      autoCropArea: 0.9,
-      responsive: true
-    });
+    openCropperWithSrc(e.target.result, studentId, field);
   };
   reader.readAsDataURL(file);
+};
+
+window.openRecropModal = function (studentId, field) {
+  const std = studentsList.find((s) => s.id === studentId);
+  if (!std || !std[field]) {
+    showToast("ยังไม่มีภาพให้แก้ไข กรุณาอัปโหลดภาพก่อนครับ");
+    return;
+  }
+  openCropperWithSrc(std[field], studentId, field);
+};
+
+window.clearStudentImage = async function (studentId, field) {
+  const std = studentsList.find((s) => s.id === studentId);
+  const label = field === "photoData" ? "รูปถ่ายหน้าตรง" : "รูปหลักฐาน";
+  if (!confirm(`ต้องการลบ${label}ของ "${std?.shortName || ""}" หรือไม่?`)) return;
+  try {
+    await updateDoc(doc(db, "students", studentId), { [field]: "" });
+    showToast(`🗑️ ลบ${label}เรียบร้อยแล้ว`);
+  } catch (err) {
+    console.error("Clear image error:", err);
+  }
 };
 
 window.rotateCropper = function (deg) {
   if (cropperInstance) cropperInstance.rotate(deg);
 };
 
+window.flipCropperX = function () {
+  if (!cropperInstance) return;
+  cropperScaleX = cropperScaleX === 1 ? -1 : 1;
+  cropperInstance.scaleX(cropperScaleX);
+};
+
+window.zoomCropper = function (delta) {
+  if (cropperInstance) cropperInstance.zoom(delta);
+};
+
+window.resetCropper = function () {
+  if (!cropperInstance) return;
+  cropperScaleX = 1;
+  cropperInstance.reset();
+};
+
 window.setCropAspect = function (mode) {
-  if (cropperInstance) cropperInstance.setAspectRatio(mode === "free" ? NaN : 1.586);
+  if (!cropperInstance) return;
+  if (mode === "portrait") cropperInstance.setAspectRatio(3 / 4);
+  else if (mode === "id") cropperInstance.setAspectRatio(1.586);
+  else if (mode === "doc") cropperInstance.setAspectRatio(1.414);
+  else cropperInstance.setAspectRatio(NaN);
 };
 
 window.closeCropModal = function () {
@@ -1287,6 +1565,81 @@ window.printMatchesSheet = function () {
 };
 
 // ==================== TAB 5: PRINT A4 STUDIO (SEPARATED ROSTER + PACKED EVIDENCE) ====================
+function getSigAlignFlexClass() {
+  if (printLayoutConfig.sigAlign === "center") return "justify-center";
+  if (printLayoutConfig.sigAlign === "left") return "justify-start";
+  return "justify-end";
+}
+
+function getIdCardMetrics() {
+  if (printLayoutConfig.idCardSize === "compact") return { cardH: 48, imgH: 40 };
+  if (printLayoutConfig.idCardSize === "large") return { cardH: 60, imgH: 52 };
+  return { cardH: 54, imgH: 46 };
+}
+
+function applyPrintLayoutCssVars() {
+  const root = document.documentElement;
+  if (!root) return;
+  const { cardH, imgH } = getIdCardMetrics();
+  root.style.setProperty("--ev-id-h", `${cardH}mm`);
+  root.style.setProperty("--ev-id-img-h", `${imgH}mm`);
+  root.style.setProperty("--portrait-pos", printLayoutConfig.portraitPos || "center");
+}
+
+function initPrintLayoutControls() {
+  const fields = [
+    ["printPortraitSize", "portraitSize"],
+    ["printPortraitCols", "portraitCols"],
+    ["printPortraitPos", "portraitPos"],
+    ["printIdCardSize", "idCardSize"],
+    ["printSigAlign", "sigAlign"]
+  ];
+  fields.forEach(([elId, key]) => {
+    const el = document.getElementById(elId);
+    if (el) el.value = printLayoutConfig[key] || PRINT_LAYOUT_DEFAULT[key];
+  });
+  applyPrintLayoutCssVars();
+}
+
+window.updatePrintLayoutConfig = function () {
+  printLayoutConfig = {
+    portraitSize: document.getElementById("printPortraitSize")?.value || "auto",
+    portraitCols: document.getElementById("printPortraitCols")?.value || "auto",
+    portraitPos: document.getElementById("printPortraitPos")?.value || "center",
+    idCardSize: document.getElementById("printIdCardSize")?.value || "normal",
+    sigAlign: document.getElementById("printSigAlign")?.value || "right"
+  };
+  localStorage.setItem("soden_print_layout_v1", JSON.stringify(printLayoutConfig));
+  applyPrintLayoutCssVars();
+  renderPrintPages();
+};
+
+window.resetPrintLayoutConfig = function () {
+  printLayoutConfig = { ...PRINT_LAYOUT_DEFAULT };
+  evidenceOrderMap = {};
+  lastRenderedOrderByPkg = {};
+  localStorage.removeItem("soden_print_layout_v1");
+  localStorage.removeItem("soden_evidence_order_v1");
+  initPrintLayoutControls();
+  renderPrintPages();
+  showToast("↺ คืนค่าการจัดวางเอกสารเริ่มต้นแล้ว");
+};
+
+window.moveEvidenceItem = function (pkgKey, studentId, delta) {
+  const currentList = evidenceOrderMap[pkgKey] || lastRenderedOrderByPkg[pkgKey] || [];
+  const list = [...currentList];
+  const idx = list.indexOf(studentId);
+  if (idx < 0) return;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= list.length) return;
+  const tmp = list[idx];
+  list[idx] = list[targetIdx];
+  list[targetIdx] = tmp;
+  evidenceOrderMap[pkgKey] = list;
+  localStorage.setItem("soden_evidence_order_v1", JSON.stringify(evidenceOrderMap));
+  renderPrintPages();
+};
+
 window.printA4Documents = function () {
   document.body.dataset.printTarget = "a4";
   window.print();
@@ -1294,7 +1647,7 @@ window.printA4Documents = function () {
 
 function renderEvidenceBottomSignature() {
   return `
-    <div class="mt-2 flex justify-end">
+    <div class="mt-2 flex ${getSigAlignFlexClass()}">
       <div class="text-center text-[11px] leading-tight text-zinc-900 w-64">
         <div class="mb-3">ขอรับรองว่าเป็นนักเรียนโรงเรียนบ้านส้อเด่นพัฒนาจริง</div>
         <div>ลงชื่อ ....................................................</div>
@@ -1307,7 +1660,7 @@ function renderEvidenceBottomSignature() {
 
 function renderDirectorSingleFooterBox() {
   return `
-    <div class="mt-3 flex justify-end">
+    <div class="mt-3 flex ${getSigAlignFlexClass()}">
       <div class="px-4 py-1 text-center text-xs w-72 text-zinc-900">
         <div class="mb-5">ขอรับรองว่าเป็นนักเรียนโรงเรียนบ้านส้อเด่นพัฒนาจริง</div>
         <div>ลงชื่อ ............................................................</div>
@@ -1340,21 +1693,38 @@ function getEvidenceCategoryKey(docType) {
   return "id";
 }
 
-function renderEvidenceItemCard(item, theme) {
+function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
   const st = item.student;
   const docType = st.docType || "บัตรประจำตัวประชาชน";
   const catKey = item.catKey;
   const cardClass = catKey === "birth" ? "ev-card-birth" : catKey === "house" ? "ev-card-house" : "ev-card-id";
   const imgClass = catKey === "birth" ? "ev-img-birth" : catKey === "house" ? "ev-img-house" : "ev-img-id";
+  const safePkg = escapeHtml(pkgKey);
 
   return `
     <div class="${cardClass}" style="border: 1px solid ${theme.border};">
       <div class="flex justify-between items-center gap-1 px-1 pb-0.5" style="border-bottom: 1px solid ${theme.border}; background: ${theme.light};">
         <div class="font-bold text-[10px] truncate" style="color: ${theme.text};">
-          ${item.orderNo}. ${escapeHtml(st.shortName)} (${escapeHtml(st.className)})
+          ${item.displayNo}. ${escapeHtml(st.shortName)} (${escapeHtml(st.className)})
         </div>
-        <div class="text-[9px] text-zinc-600 truncate max-w-[50%] text-right" title="${escapeHtml(item.eventSummary)}">
-          ${escapeHtml(docType)} • ${escapeHtml(item.eventSummary)}
+        <div class="flex items-center gap-1">
+          <div class="text-[9px] text-zinc-600 truncate max-w-[130px] text-right" title="${escapeHtml(item.eventSummary)}">
+            ${escapeHtml(docType)} • ${escapeHtml(item.eventSummary)}
+          </div>
+          <div class="no-print flex items-center gap-0.5 ml-1">
+            <button onclick="moveEvidenceItem('${safePkg}', '${st.id}', -1)" ${itemIdx === 0 ? "disabled" : ""} title="ย้ายขึ้น/ซ้าย" class="px-1 py-0 text-[9px] bg-white border border-zinc-300 rounded hover:bg-orange-50 disabled:opacity-30">◀</button>
+            <button onclick="moveEvidenceItem('${safePkg}', '${st.id}', 1)" ${itemIdx === totalCount - 1 ? "disabled" : ""} title="ย้ายลง/ขวา" class="px-1 py-0 text-[9px] bg-white border border-zinc-300 rounded hover:bg-orange-50 disabled:opacity-30">▶</button>
+            <select onchange="updateStudentDocType('${st.id}', this.value)" title="เปลี่ยนขนาด/ชนิดหลักฐาน" class="text-[9px] border border-zinc-300 rounded bg-white px-0.5 py-0">
+              <option value="บัตรประจำตัวประชาชน" ${docType === "บัตรประจำตัวประชาชน" ? "selected" : ""}>บัตร</option>
+              <option value="สำเนาทะเบียนบ้าน" ${docType === "สำเนาทะเบียนบ้าน" ? "selected" : ""}>ทะเบียนบ้าน</option>
+              <option value="สูติบัตร" ${docType === "สูติบัตร" ? "selected" : ""}>สูติบัตร</option>
+            </select>
+            ${
+              st.docData
+                ? `<button onclick="openRecropModal('${st.id}', 'docData')" title="ครอป/หมุนภาพหลักฐาน" class="px-1 py-0 text-[9px] bg-orange-50 text-orange-800 border border-orange-300 rounded hover:bg-orange-100">✂️</button>`
+                : ""
+            }
+          </div>
         </div>
       </div>
       <div class="flex-1 flex items-center justify-center overflow-hidden bg-white">
@@ -1369,13 +1739,14 @@ function renderEvidenceItemCard(item, theme) {
 }
 
 // Smart A4 Evidence Packer:
-// - Up to 8 ID cards per page (2 cols x 4 rows, 54mm each = 222mm)
-// - Compact borderless Director signature (22mm) fits right below 8 ID cards on the SAME page (222+22=244mm <= 262mm)
-// - Guarantees signature NEVER orphans onto an extra blank page by itself
-// - Mixes small ID cards first, then House Reg (~2x ID, 106mm), then Birth Cert (114mm)
-function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems) {
+// - Up to 8 ID cards per page in normal mode (2 cols x 4 rows)
+// - Respects user printLayoutConfig (idCardSize) and per-package custom ordering
+// - Compact borderless Director signature fits right below on the SAME page without orphaning
+function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems, pkgKey = packageTitle) {
   if (!evidenceItems || evidenceItems.length === 0) return "";
   const theme = AGE_PRINT_THEMES[ageGroup] || AGE_PRINT_THEMES[10];
+  const { cardH: idRowH } = getIdCardMetrics();
+  const customOrder = evidenceOrderMap[pkgKey];
 
   const orderRank = { id: 1, house: 2, birth: 3 };
   const typedItems = evidenceItems
@@ -1388,10 +1759,28 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems) {
         eventSummary: entry.eventSummary,
         catKey,
         spanCols: catKey === "id" ? 1 : 2,
-        rowHeight: catKey === "birth" ? 114 : catKey === "house" ? 106 : 54
+        rowHeight: catKey === "birth" ? 114 : catKey === "house" ? 106 : idRowH
       };
-    })
-    .sort((a, b) => orderRank[a.catKey] - orderRank[b.catKey] || a.orderNo - b.orderNo);
+    });
+
+  if (Array.isArray(customOrder) && customOrder.length > 0) {
+    typedItems.sort((a, b) => {
+      const ia = customOrder.indexOf(a.student.id);
+      const ib = customOrder.indexOf(b.student.id);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return orderRank[a.catKey] - orderRank[b.catKey] || a.orderNo - b.orderNo;
+    });
+  } else {
+    typedItems.sort((a, b) => orderRank[a.catKey] - orderRank[b.catKey] || a.orderNo - b.orderNo);
+  }
+
+  typedItems.forEach((it, idx) => {
+    it.displayNo = idx + 1;
+    it.renderIdx = idx;
+  });
+  lastRenderedOrderByPkg[pkgKey] = typedItems.map((it) => it.student.id);
 
   // Pack items into grid rows
   const rows = [];
@@ -1404,10 +1793,10 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems) {
     } else {
       const next = typedItems[i + 1];
       if (next && next.spanCols === 1) {
-        rows.push({ height: 54, items: [cur, next] });
+        rows.push({ height: idRowH, items: [cur, next] });
         i += 2;
       } else {
-        rows.push({ height: 54, items: [cur] });
+        rows.push({ height: idRowH, items: [cur] });
         i += 1;
       }
     }
@@ -1434,8 +1823,7 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems) {
   });
   if (currentRows.length > 0) pages.push({ rows: currentRows, height: currentHeight });
 
-  // Prevent signature from bouncing onto an extra page alone:
-  // If last page exceeds MAX_PAGE_HEIGHT - SIG_HEIGHT, move its final row to a new final page with the signature
+  // Prevent signature from bouncing onto an extra page alone
   const lastPage = pages[pages.length - 1];
   if (lastPage && lastPage.height + SIG_HEIGHT > MAX_PAGE_HEIGHT && lastPage.rows.length > 1) {
     const movedRow = lastPage.rows.pop();
@@ -1443,12 +1831,13 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems) {
     pages.push({ rows: [movedRow], height: movedRow.height });
   }
 
+  const totalCount = typedItems.length;
   return pages
     .map((page, pageIdx) => {
       const isLast = pageIdx === pages.length - 1;
       const cardsHtml = page.rows
         .flatMap((r) => r.items)
-        .map((item) => renderEvidenceItemCard(item, theme))
+        .map((item) => renderEvidenceItemCard(item, theme, pkgKey, item.renderIdx, totalCount))
         .join("");
 
       return `
@@ -1476,9 +1865,15 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems) {
 
 function renderPortraitPhotoSection(uniqueStudents, theme) {
   if (!uniqueStudents || uniqueStudents.length === 0) return "";
-  const useFiveCols = uniqueStudents.length > 8;
-  const gridClass = useFiveCols ? "portrait-grid portrait-grid-5" : "portrait-grid portrait-grid-4";
-  const imgClass = useFiveCols ? "portrait-img-md" : "portrait-img-lg";
+  const cfgCols = printLayoutConfig.portraitCols || "auto";
+  const colsNum = cfgCols === "auto" ? (uniqueStudents.length > 8 ? 5 : 4) : Number(cfgCols);
+  const gridClass = `portrait-grid portrait-grid-${colsNum}`;
+
+  const cfgSize = printLayoutConfig.portraitSize || "auto";
+  let imgClass = colsNum >= 5 ? "portrait-img-md" : "portrait-img-lg";
+  if (cfgSize === "md") imgClass = "portrait-img-md";
+  else if (cfgSize === "lg") imgClass = "portrait-img-lg";
+  else if (cfgSize === "xl") imgClass = "portrait-img-xl";
 
   const cardsHtml = uniqueStudents
     .map((st) => {
@@ -1490,6 +1885,11 @@ function renderPortraitPhotoSection(uniqueStudents, theme) {
             : `<div class="${imgClass} flex items-center justify-center text-[10px] text-zinc-400">ไม่มีรูปถ่าย</div>`
         }
         <div class="text-[11px] font-bold text-zinc-900 mt-1 leading-tight">${escapeHtml(st.shortName)}</div>
+        ${
+          st.photoData
+            ? `<button onclick="openRecropModal('${st.id}', 'photoData')" class="no-print mt-1 px-2 py-0.5 text-[10px] bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded font-semibold">✂️ ครอป</button>`
+            : ""
+        }
       </div>
     `;
     })
@@ -1766,7 +2166,7 @@ function renderIndividualPackagePages(ageGroup, gender, trackEvents, fieldEvents
       eventSummary: entry.tags.join(", ")
     }));
 
-    html += buildEvidencePagesHtml(pkgTitle, ageGroup, evidenceItems);
+    html += buildEvidencePagesHtml(pkgTitle, ageGroup, evidenceItems, `ind_${ageGroup}_${gender}`);
   }
 
   return html;
@@ -1830,7 +2230,7 @@ function renderRelayPackagePages(ev, includeEvidence) {
       })
       .filter(Boolean);
 
-    html += buildEvidencePagesHtml(ev.name, ev.ageGroup, evidenceItems);
+    html += buildEvidencePagesHtml(ev.name, ev.ageGroup, evidenceItems, ev.id);
   }
 
   return html;

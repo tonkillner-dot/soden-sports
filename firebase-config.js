@@ -6,6 +6,7 @@ import {
   doc,
   setDoc,
   updateDoc,
+  deleteDoc,
   onSnapshot,
   writeBatch,
   getDocs
@@ -29,6 +30,7 @@ export {
   doc,
   setDoc,
   updateDoc,
+  deleteDoc,
   onSnapshot,
   writeBatch,
   getDocs
