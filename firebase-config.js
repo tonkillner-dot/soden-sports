@@ -1,9 +1,13 @@
 // Firebase Configuration for Project: soden-sports-2569
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   getFirestore,
   collection,
   doc,
+  getDoc,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -22,12 +26,24 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-const db = getFirestore(app);
+
+let db;
+try {
+  db = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  });
+} catch (err) {
+  console.warn("Persistent cache fallback:", err);
+  db = getFirestore(app);
+}
 
 export {
   db,
   collection,
   doc,
+  getDoc,
   setDoc,
   updateDoc,
   deleteDoc,

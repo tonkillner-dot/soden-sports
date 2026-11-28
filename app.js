@@ -2,13 +2,14 @@ import {
   db,
   collection,
   doc,
+  getDoc,
   setDoc,
   updateDoc,
   deleteDoc,
   onSnapshot,
   writeBatch,
   getDocs
-} from "./firebase-config.js?v=2569-6";
+} from "./firebase-config.js?v=2569-9";
 import { INITIAL_STUDENTS, INITIAL_EVENTS } from "./data.js";
 
 // ==================== GLOBAL STATE ====================
@@ -165,7 +166,116 @@ function initTeacherNameInput() {
   }
 }
 
-// ==================== INIT & FIREBASE SYNC ====================
+// On-demand student media cache (Level 2: keeps students collection lightweight)
+const mediaCache = new Map(); // studentId -> { photoData, docData, mediaVer }
+const mediaInFlight = new Map(); // studentId -> Promise
+let hasCheckedSeedStudents = false;
+let hasCheckedSeedEvents = false;
+
+// ==================== ON-DEMAND MEDIA HELPERS ====================
+function hasStudentPhoto(s) {
+  if (!s) return false;
+  return Boolean(s.hasPhoto || s.photoData || mediaCache.get(s.id)?.photoData);
+}
+
+function hasStudentDoc(s) {
+  if (!s) return false;
+  return Boolean(s.hasDoc || s.docData || mediaCache.get(s.id)?.docData);
+}
+
+function getStudentPhoto(s) {
+  if (!s) return "";
+  return mediaCache.get(s.id)?.photoData || s.photoData || "";
+}
+
+function getStudentDoc(s) {
+  if (!s) return "";
+  return mediaCache.get(s.id)?.docData || s.docData || "";
+}
+
+function needsMediaFetch(s) {
+  if (!s) return false;
+  const needPhoto = hasStudentPhoto(s);
+  const needDoc = hasStudentDoc(s);
+  if (!needPhoto && !needDoc) return false;
+  const inlineCoversAll = (!needPhoto || Boolean(s.photoData)) && (!needDoc || Boolean(s.docData));
+  if (inlineCoversAll) return false;
+
+  const cached = mediaCache.get(s.id);
+  if (!cached) return true;
+  if ((s.mediaVer || 0) !== (cached.mediaVer || 0)) return true;
+  return false;
+}
+
+async function fetchOneStudentMedia(student) {
+  const id = student.id;
+  if (mediaInFlight.has(id)) {
+    return mediaInFlight.get(id);
+  }
+  const p = (async () => {
+    try {
+      const snap = await getDoc(doc(db, "student_media", id));
+      const data = snap.exists() ? snap.data() : {};
+      mediaCache.set(id, {
+        photoData: data.photoData || student.photoData || "",
+        docData: data.docData || student.docData || "",
+        mediaVer: student.mediaVer || 0
+      });
+      return true;
+    } catch (err) {
+      console.error("Load media error:", id, err);
+      mediaCache.set(id, {
+        photoData: student.photoData || "",
+        docData: student.docData || "",
+        mediaVer: student.mediaVer || 0
+      });
+      return false;
+    } finally {
+      mediaInFlight.delete(id);
+    }
+  })();
+  mediaInFlight.set(id, p);
+  return p;
+}
+
+async function ensureMediaLoaded(studentIds, options = {}) {
+  const { onBatchDone } = options;
+  const uniqueIds = [...new Set((studentIds || []).filter(Boolean))];
+  const toFetch = [];
+  const inFlightPromises = [];
+
+  uniqueIds.forEach((id) => {
+    const s = studentsList.find((x) => x.id === id);
+    if (!s) return;
+    if (mediaInFlight.has(id)) {
+      inFlightPromises.push(mediaInFlight.get(id));
+    } else if (needsMediaFetch(s)) {
+      toFetch.push(s);
+    }
+  });
+
+  let updatedAny = false;
+  const CHUNK_SIZE = 8;
+  for (let i = 0; i < toFetch.length; i += CHUNK_SIZE) {
+    const chunk = toFetch.slice(i, i + CHUNK_SIZE);
+    await Promise.all(chunk.map((st) => fetchOneStudentMedia(st)));
+    updatedAny = true;
+    if (onBatchDone && i + CHUNK_SIZE < toFetch.length) {
+      onBatchDone();
+    }
+  }
+
+  if (inFlightPromises.length > 0) {
+    await Promise.all(inFlightPromises);
+    updatedAny = true;
+  }
+
+  if (updatedAny && onBatchDone) {
+    onBatchDone();
+  }
+}
+
+// ==================== INIT & FIREBASE SYNC (SINGLE-PASS + PERSISTENT CACHE) ====================
 async function initApp() {
   initTeacherNameInput();
   initPrintLayoutControls();
@@ -175,33 +285,66 @@ async function initApp() {
   });
 
   try {
-    updateSyncStatus("⏳ กำลังตรวจสอบฐานข้อมูล...", "amber");
+    updateSyncStatus("⏳ กำลังโหลดข้อมูล...", "amber");
 
-    const stdSnap = await getDocs(collection(db, "students"));
-    if (stdSnap.empty) {
-      updateSyncStatus("📥 กำลังนำเข้ารายชื่อนักเรียน 76 คนและ 50 รายการ...", "orange");
-      await seedInitialDatabase();
-    } else {
-      const evSnap = await getDocs(collection(db, "events"));
-      if (evSnap.empty) {
-        await seedEventsOnly();
+    // Level 1: Direct single-pass real-time listeners (IndexedDB cache serves instantly, then syncs server delta)
+    onSnapshot(
+      collection(db, "students"),
+      (snapshot) => {
+        if (!hasCheckedSeedStudents && !snapshot.metadata.fromCache) {
+          hasCheckedSeedStudents = true;
+          if (snapshot.empty) {
+            updateSyncStatus("📥 กำลังนำเข้ารายชื่อนักเรียน...", "orange");
+            seedInitialDatabase().catch((e) => console.error("Seed error:", e));
+            return;
+          }
+        }
+
+        studentsList = snapshot.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.no || 0) - (b.no || 0));
+
+        // Invalidate media cache only when mediaVer increments on server
+        studentsList.forEach((s) => {
+          const cached = mediaCache.get(s.id);
+          if (cached && (s.mediaVer || 0) !== (cached.mediaVer || 0)) {
+            mediaCache.delete(s.id);
+          }
+        });
+
+        refreshUI();
+        updateSyncStatus(
+          snapshot.metadata.fromCache
+            ? "⚡ โหลดจากเครื่องแล้ว (กำลังซิงก์...)"
+            : "🟢 เชื่อมต่อฐานข้อมูลออนไลน์แล้ว",
+          "green"
+        );
+      },
+      (err) => {
+        console.error("Students snapshot error:", err);
       }
-    }
+    );
 
-    onSnapshot(collection(db, "students"), (snapshot) => {
-      studentsList = snapshot.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (a.no || 0) - (b.no || 0));
-      refreshUI();
-      updateSyncStatus("🟢 เชื่อมต่อฐานข้อมูลออนไลน์แล้ว", "green");
-    });
+    onSnapshot(
+      collection(db, "events"),
+      (snapshot) => {
+        if (!hasCheckedSeedEvents && !snapshot.metadata.fromCache) {
+          hasCheckedSeedEvents = true;
+          if (snapshot.empty) {
+            seedEventsOnly().catch((e) => console.error("Seed events error:", e));
+            return;
+          }
+        }
 
-    onSnapshot(collection(db, "events"), (snapshot) => {
-      eventsList = snapshot.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (a.no || 0) - (b.no || 0));
-      refreshUI();
-    });
+        eventsList = snapshot.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.no || 0) - (b.no || 0));
+        refreshUI();
+      },
+      (err) => {
+        console.error("Events snapshot error:", err);
+      }
+    );
   } catch (err) {
     console.error("Firebase init error:", err);
     updateSyncStatus("⚠️ ทำงานแบบออฟไลน์ (กำลังใช้ข้อมูลในเครื่อง)", "red");
@@ -214,7 +357,12 @@ async function initApp() {
 async function seedInitialDatabase() {
   const batch = writeBatch(db);
   INITIAL_STUDENTS.forEach((std) => {
-    batch.set(doc(db, "students", std.id), std);
+    batch.set(doc(db, "students", std.id), {
+      ...std,
+      hasPhoto: Boolean(std.photoData),
+      hasDoc: Boolean(std.docData),
+      mediaVer: 0
+    });
   });
   INITIAL_EVENTS.forEach((ev) => {
     batch.set(doc(db, "events", ev.id), ev);
@@ -308,7 +456,7 @@ function renderUploadTab() {
 
   btnContainer.innerHTML = ALL_CLASSES.map((cls) => {
     const classStds = studentsList.filter((s) => s.className === cls);
-    const completeCnt = classStds.filter((s) => s.photoData && s.docData).length;
+    const completeCnt = classStds.filter((s) => hasStudentPhoto(s) && hasStudentDoc(s)).length;
     const isActive = activeClassFilter === cls;
     return `
       <button onclick="setClassFilter('${cls}')"
@@ -325,7 +473,7 @@ function renderUploadTab() {
     `;
   }).join("");
 
-  const totalComplete = studentsList.filter((s) => s.photoData && s.docData).length;
+  const totalComplete = studentsList.filter((s) => hasStudentPhoto(s) && hasStudentDoc(s)).length;
   document.getElementById("uploadProgressBadge").textContent =
     `หลักฐานครบแล้ว ${totalComplete} / ${studentsList.length} คน`;
 
@@ -333,8 +481,10 @@ function renderUploadTab() {
   const grid = document.getElementById("studentUploadGrid");
   grid.innerHTML = filtered
     .map((s) => {
-      const hasPhoto = Boolean(s.photoData);
-      const hasDoc = Boolean(s.docData);
+      const hasPhoto = hasStudentPhoto(s);
+      const hasDoc = hasStudentDoc(s);
+      const photoSrc = getStudentPhoto(s);
+      const docSrc = getStudentDoc(s);
       const isComplete = hasPhoto && hasDoc;
 
       return `
@@ -363,8 +513,10 @@ function renderUploadTab() {
             <div class="text-xs font-bold text-zinc-700">รูปหน้าตรง (3:4)</div>
             <div class="w-full aspect-[3/4] max-h-36 bg-zinc-100 border border-dashed border-zinc-300 rounded-lg overflow-hidden flex items-center justify-center">
               ${
-                hasPhoto
-                  ? `<img src="${s.photoData}" class="w-full h-full object-cover" alt="รูปนักเรียน">`
+                photoSrc
+                  ? `<img src="${photoSrc}" class="w-full h-full object-cover" alt="รูปนักเรียน">`
+                  : hasPhoto
+                  ? `<span class="text-xs text-orange-600 text-center px-2 animate-pulse">⏳ กำลังโหลดรูป...</span>`
                   : `<span class="text-xs text-zinc-400 text-center px-2">ยังไม่มีรูปถ่าย</span>`
               }
             </div>
@@ -393,8 +545,10 @@ function renderUploadTab() {
 
             <div class="w-full aspect-[1.58/1] max-h-36 bg-zinc-100 border border-dashed border-zinc-300 rounded-lg overflow-hidden flex items-center justify-center">
               ${
-                hasDoc
-                  ? `<img src="${s.docData}" class="w-full h-full object-contain bg-white" alt="หลักฐาน">`
+                docSrc
+                  ? `<img src="${docSrc}" class="w-full h-full object-contain bg-white" alt="หลักฐาน">`
+                  : hasDoc
+                  ? `<span class="text-xs text-orange-600 text-center px-2 animate-pulse">⏳ กำลังโหลดหลักฐาน...</span>`
                   : `<span class="text-xs text-zinc-400 text-center px-2">ยังไม่มีหลักฐาน</span>`
               }
             </div>
@@ -416,6 +570,16 @@ function renderUploadTab() {
     `;
     })
     .join("");
+
+  // On-demand fetch media only for students in active class
+  ensureMediaLoaded(
+    filtered.map((s) => s.id),
+    {
+      onBatchDone: () => {
+        if (activeTab === "upload") renderUploadTab();
+      }
+    }
+  );
 }
 
 window.setClassFilter = function (cls) {
@@ -563,6 +727,9 @@ window.saveStudentForm = async function () {
         birthYear,
         minAgeGroup,
         citizenId,
+        hasPhoto: false,
+        hasDoc: false,
+        mediaVer: 0,
         photoData: "",
         docData: "",
         docType
@@ -601,7 +768,9 @@ window.deleteStudent = async function (studentId) {
       batch.update(doc(db, "events", ev.id), { athletes: cleanedAthletes });
     });
     batch.delete(doc(db, "students", studentId));
+    batch.delete(doc(db, "student_media", studentId));
     await batch.commit();
+    mediaCache.delete(studentId);
     showToast(`🗑️ ลบ "${st.shortName}" เรียบร้อยแล้ว`);
   } catch (err) {
     console.error("Delete student error:", err);
@@ -1131,13 +1300,24 @@ window.handleFileSelect = function (event, studentId, field) {
   reader.readAsDataURL(file);
 };
 
-window.openRecropModal = function (studentId, field) {
+window.openRecropModal = async function (studentId, field) {
   const std = studentsList.find((s) => s.id === studentId);
-  if (!std || !std[field]) {
+  const hasIt = field === "photoData" ? hasStudentPhoto(std) : hasStudentDoc(std);
+  if (!std || !hasIt) {
     showToast("ยังไม่มีภาพให้แก้ไข กรุณาอัปโหลดภาพก่อนครับ");
     return;
   }
-  openCropperWithSrc(std[field], studentId, field);
+  let src = field === "photoData" ? getStudentPhoto(std) : getStudentDoc(std);
+  if (!src) {
+    showToast("⏳ กำลังโหลดภาพต้นฉบับ...");
+    await ensureMediaLoaded([studentId]);
+    src = field === "photoData" ? getStudentPhoto(std) : getStudentDoc(std);
+  }
+  if (!src) {
+    showToast("ไม่พบข้อมูลภาพ กรุณาอัปโหลดใหม่ครับ");
+    return;
+  }
+  openCropperWithSrc(src, studentId, field);
 };
 
 window.clearStudentImage = async function (studentId, field) {
@@ -1145,7 +1325,16 @@ window.clearStudentImage = async function (studentId, field) {
   const label = field === "photoData" ? "รูปถ่ายหน้าตรง" : "รูปหลักฐาน";
   if (!confirm(`ต้องการลบ${label}ของ "${std?.shortName || ""}" หรือไม่?`)) return;
   try {
-    await updateDoc(doc(db, "students", studentId), { [field]: "" });
+    const flagKey = field === "photoData" ? "hasPhoto" : "hasDoc";
+    const newVer = Date.now();
+    await setDoc(doc(db, "student_media", studentId), { [field]: "" }, { merge: true });
+    await updateDoc(doc(db, "students", studentId), { [flagKey]: false, [field]: "", mediaVer: newVer });
+
+    const cached = mediaCache.get(studentId) || { photoData: "", docData: "" };
+    cached[field] = "";
+    cached.mediaVer = newVer;
+    mediaCache.set(studentId, cached);
+
     showToast(`🗑️ ลบ${label}เรียบร้อยแล้ว`);
   } catch (err) {
     console.error("Clear image error:", err);
@@ -1220,10 +1409,33 @@ window.saveCroppedImage = async function () {
     }
 
     const compressedBase64 = canvas.toDataURL("image/jpeg", 0.78);
-    const updateObj = {};
-    updateObj[currentCropTarget.field] = compressedBase64;
+    const sid = currentCropTarget.studentId;
+    const field = currentCropTarget.field;
+    const flagKey = field === "photoData" ? "hasPhoto" : "hasDoc";
+    const newVer = Date.now();
 
-    await updateDoc(doc(db, "students", currentCropTarget.studentId), updateObj);
+    // Ensure any other field's inline/cached image is preserved when creating student_media for the first time
+    const std = studentsList.find((s) => s.id === sid);
+    const mediaPayload = { [field]: compressedBase64 };
+    const existingCached = mediaCache.get(sid);
+    const otherField = field === "photoData" ? "docData" : "photoData";
+    const otherInline = existingCached?.[otherField] || std?.[otherField] || "";
+    if (otherInline) mediaPayload[otherField] = otherInline;
+
+    await setDoc(doc(db, "student_media", sid), mediaPayload, { merge: true });
+    await updateDoc(doc(db, "students", sid), {
+      [flagKey]: true,
+      [field]: "",
+      mediaVer: newVer
+    });
+
+    const nextCache = {
+      photoData: field === "photoData" ? compressedBase64 : otherInline,
+      docData: field === "docData" ? compressedBase64 : otherInline,
+      mediaVer: newVer
+    };
+    mediaCache.set(sid, nextCache);
+
     showToast("✅ บันทึกรูปภาพเรียบร้อยแล้ว!");
     closeCropModal();
   } catch (err) {
@@ -1385,6 +1597,17 @@ window.openLineupModal = function (eventId) {
   const modal = document.getElementById("lineupModal");
   modal.classList.remove("hidden");
   modal.classList.add("flex");
+
+  const assignedIds = (ev.athletes || []).map((a) => a.studentId).filter(Boolean);
+  const candidateIds = studentsList.filter((s) => allowedClassesInModal.has(s.className)).map((s) => s.id);
+  ensureMediaLoaded([...assignedIds, ...candidateIds], {
+    onBatchDone: () => {
+      if (currentEditingEvent && currentEditingEvent.id === ev.id) {
+        renderLineupSlots();
+        renderLineupCandidates();
+      }
+    }
+  });
 };
 
 window.closeLineupModal = function () {
@@ -1411,6 +1634,14 @@ window.toggleClassInModal = function (cls, isChecked) {
   if (isChecked) allowedClassesInModal.add(cls);
   else allowedClassesInModal.delete(cls);
   renderLineupCandidates();
+  if (isChecked) {
+    const clsIds = studentsList.filter((s) => s.className === cls).map((s) => s.id);
+    ensureMediaLoaded(clsIds, {
+      onBatchDone: () => {
+        if (currentEditingEvent) renderLineupCandidates();
+      }
+    });
+  }
 };
 
 window.selectTargetSlot = function (idx) {
@@ -1472,13 +1703,16 @@ function renderLineupSlots() {
           </span>
           ${
             st
-              ? `<div class="flex items-center gap-2 min-w-0">
-                  ${st.photoData ? `<img src="${st.photoData}" class="w-8 h-10 object-cover rounded border flex-shrink-0">` : ""}
-                  <div class="min-w-0">
-                    <div class="font-bold text-sm text-zinc-900 truncate">${escapeHtml(st.shortName)}</div>
-                    <div class="text-[11px] text-zinc-500 truncate">ชั้น ${escapeHtml(st.className)} • เกิด ${escapeHtml(st.dob)}</div>
-                  </div>
-                 </div>`
+              ? (() => {
+                  const pSrc = getStudentPhoto(st);
+                  return `<div class="flex items-center gap-2 min-w-0">
+                    ${pSrc ? `<img src="${pSrc}" class="w-8 h-10 object-cover rounded border flex-shrink-0">` : ""}
+                    <div class="min-w-0">
+                      <div class="font-bold text-sm text-zinc-900 truncate">${escapeHtml(st.shortName)}</div>
+                      <div class="text-[11px] text-zinc-500 truncate">ชั้น ${escapeHtml(st.className)} • เกิด ${escapeHtml(st.dob)}</div>
+                    </div>
+                   </div>`;
+                })()
               : `<span class="text-xs ${isTargeted ? "text-orange-700 font-semibold" : "text-zinc-400"}">
                   ${isTargeted ? "🎯 กำลังเลือกช่องนี้ — จิ้มชื่อนักเรียนทางขวา..." : "คลิกช่องนี้หรือเลือกนักเรียนทางขวา..."}
                 </span>`
@@ -1563,7 +1797,8 @@ window.renderLineupCandidates = function () {
           (ev.ageGroup === 10 && s.className === "ป.5"));
 
       const eventCount = (workloadMap[s.id] || []).length;
-      const hasEvidence = s.photoData && s.docData;
+      const hasEvidence = hasStudentPhoto(s) && hasStudentDoc(s);
+      const photoSrc = getStudentPhoto(s);
 
       return `
       <button onclick="${isPicked ? "" : `assignAthleteQuick('${s.id}')`}"
@@ -1577,9 +1812,9 @@ window.renderLineupCandidates = function () {
         }">
         <div class="flex items-center gap-2.5">
           ${
-            s.photoData
-              ? `<img src="${s.photoData}" class="w-9 h-11 object-cover rounded border border-zinc-300">`
-              : `<div class="w-9 h-11 bg-zinc-200 rounded flex items-center justify-center text-[10px] text-zinc-500">ไม่มีรูป</div>`
+            photoSrc
+              ? `<img src="${photoSrc}" class="w-9 h-11 object-cover rounded border border-zinc-300">`
+              : `<div class="w-9 h-11 bg-zinc-200 rounded flex items-center justify-center text-[10px] text-zinc-500">${hasStudentPhoto(s) ? "..." : "ไม่มีรูป"}</div>`
           }
           <div>
             <div class="font-bold text-sm text-zinc-900 flex flex-wrap items-center gap-1">
@@ -1696,7 +1931,8 @@ window.renderSummaryTab = function () {
 
   tbody.innerHTML = rows
     .map(({ student: s, events }, idx) => {
-      const hasEvidence = Boolean(s.photoData && s.docData);
+      const hasEvidence = hasStudentPhoto(s) && hasStudentDoc(s);
+      const photoSrc = getStudentPhoto(s);
       const cnt = events.length;
       const cntBadge =
         cnt === 0
@@ -1723,9 +1959,9 @@ window.renderSummaryTab = function () {
         <td class="px-3 py-2">
           <div class="flex items-center gap-2.5">
             ${
-              s.photoData
-                ? `<img src="${s.photoData}" class="w-9 h-11 object-cover rounded border border-zinc-300 flex-shrink-0">`
-                : `<div class="w-9 h-11 bg-zinc-200 rounded flex items-center justify-center text-[10px] text-zinc-500 flex-shrink-0">ไม่มีรูป</div>`
+              photoSrc
+                ? `<img src="${photoSrc}" class="w-9 h-11 object-cover rounded border border-zinc-300 flex-shrink-0">`
+                : `<div class="w-9 h-11 bg-zinc-200 rounded flex items-center justify-center text-[10px] text-zinc-500 flex-shrink-0">${hasStudentPhoto(s) ? "..." : "ไม่มีรูป"}</div>`
             }
             <div>
               <div class="font-bold text-zinc-900">${escapeHtml(s.fullName)}</div>
@@ -1749,6 +1985,15 @@ window.renderSummaryTab = function () {
     `;
     })
     .join("");
+
+  ensureMediaLoaded(
+    rows.map((r) => r.student.id),
+    {
+      onBatchDone: () => {
+        if (activeTab === "summary") renderSummaryTab();
+      }
+    }
+  );
 };
 
 window.printSummarySheet = function () {
@@ -2161,7 +2406,40 @@ window.moveEvidenceItem = function (pkgKey, studentId, delta) {
   renderPrintPages();
 };
 
-window.printA4Documents = function () {
+let printRenderToken = 0;
+
+function collectPrintStudentIds(scope, categoryMode) {
+  const targetAges =
+    activePrintVersion === "v2"
+      ? scope.startsWith("age_")
+        ? [Number(scope.replace("age_", ""))]
+        : V2_AGE_ORDER
+      : scope.startsWith("age_")
+      ? [Number(scope.replace("age_", ""))]
+      : AGE_GROUPS;
+
+  const ids = new Set();
+  eventsList.forEach((ev) => {
+    if (!targetAges.includes(Number(ev.ageGroup))) return;
+    if (activePrintVersion === "v1") {
+      if (categoryMode === "individual" && ev.category === "วิ่งผลัด") return;
+      if (categoryMode === "relay" && ev.category !== "วิ่งผลัด") return;
+    }
+    (ev.athletes || []).forEach((a) => {
+      if (a.studentId) ids.add(a.studentId);
+    });
+  });
+  return Array.from(ids);
+}
+
+window.printA4Documents = async function () {
+  const scope = document.getElementById("printScopeSelect")?.value || "assigned";
+  const categoryMode = document.getElementById("printCategorySelect")?.value || "both";
+  const neededIds = collectPrintStudentIds(scope, categoryMode);
+  if (neededIds.length > 0) {
+    await ensureMediaLoaded(neededIds);
+    renderPrintPagesCore();
+  }
   document.body.dataset.printTarget = "a4";
   window.print();
 };
@@ -2221,6 +2499,8 @@ function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
   const cardClass = catKey === "birth" ? "ev-card-birth" : catKey === "house" ? "ev-card-house" : "ev-card-id";
   const imgClass = catKey === "birth" ? "ev-img-birth" : catKey === "house" ? "ev-img-house" : "ev-img-id";
   const safePkg = escapeHtml(pkgKey);
+  const docSrc = getStudentDoc(st);
+  const hasDoc = hasStudentDoc(st);
 
   return `
     <div class="${cardClass}" style="border: 1px solid ${theme.border};">
@@ -2241,7 +2521,7 @@ function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
               <option value="สูติบัตร" ${docType === "สูติบัตร" ? "selected" : ""}>สูติบัตร</option>
             </select>
             ${
-              st.docData
+              hasDoc
                 ? `<button onclick="openRecropModal('${st.id}', 'docData')" title="ครอป/หมุนภาพหลักฐาน" class="px-1 py-0 text-[9px] bg-orange-50 text-orange-800 border border-orange-300 rounded hover:bg-orange-100">✂️</button>`
                 : ""
             }
@@ -2250,8 +2530,10 @@ function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
       </div>
       <div class="flex-1 flex items-center justify-center overflow-hidden bg-white">
         ${
-          st.docData
-            ? `<img src="${st.docData}" class="${imgClass}" alt="${escapeHtml(docType)}">`
+          docSrc
+            ? `<img src="${docSrc}" class="${imgClass}" alt="${escapeHtml(docType)}">`
+            : hasDoc
+            ? `<div class="text-xs text-orange-600 text-center animate-pulse">⏳ กำลังโหลดหลักฐาน...</div>`
             : `<div class="text-xs text-zinc-400 text-center">ยังไม่อัปโหลด${escapeHtml(docType)}</div>`
         }
       </div>
@@ -2398,16 +2680,20 @@ function renderPortraitPhotoSection(uniqueStudents, theme) {
 
   const cardsHtml = uniqueStudents
     .map((st) => {
+      const pSrc = getStudentPhoto(st);
+      const hasP = hasStudentPhoto(st);
       return `
       <div class="portrait-card">
         ${
-          st.photoData
-            ? `<img src="${st.photoData}" class="${imgClass}" alt="${escapeHtml(st.shortName)}">`
+          pSrc
+            ? `<img src="${pSrc}" class="${imgClass}" alt="${escapeHtml(st.shortName)}">`
+            : hasP
+            ? `<div class="${imgClass} flex items-center justify-center text-[10px] text-orange-600 animate-pulse">⏳ โหลดรูป...</div>`
             : `<div class="${imgClass} flex items-center justify-center text-[10px] text-zinc-400">ไม่มีรูปถ่าย</div>`
         }
         <div class="text-[11px] font-bold text-zinc-900 mt-1 leading-tight">${escapeHtml(st.shortName)}</div>
         ${
-          st.photoData
+          hasP
             ? `<button onclick="openRecropModal('${st.id}', 'photoData')" class="no-print mt-1 px-2 py-0.5 text-[10px] bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded font-semibold">✂️ ครอป</button>`
             : ""
         }
@@ -2857,16 +3143,20 @@ function renderV2PortraitGrid(uniqueStudents, sizing) {
   if (!uniqueStudents || uniqueStudents.length === 0) return "";
   const cardsHtml = uniqueStudents
     .map((st) => {
+      const pSrc = getStudentPhoto(st);
+      const hasP = hasStudentPhoto(st);
       return `
       <div class="portrait-card" style="padding: 1mm;">
         ${
-          st.photoData
-            ? `<img src="${st.photoData}" class="${sizing.imgClass}" alt="${escapeHtml(st.shortName)}">`
+          pSrc
+            ? `<img src="${pSrc}" class="${sizing.imgClass}" alt="${escapeHtml(st.shortName)}">`
+            : hasP
+            ? `<div class="${sizing.imgClass} flex items-center justify-center text-[9px] text-orange-600 animate-pulse">⏳ โหลด...</div>`
             : `<div class="${sizing.imgClass} flex items-center justify-center text-[9px] text-zinc-400">ไม่มีรูปถ่าย</div>`
         }
         <div class="text-[10px] font-bold text-zinc-900 mt-0.5 leading-tight truncate w-full">${escapeHtml(st.shortName)}</div>
         ${
-          st.photoData
+          hasP
             ? `<button onclick="openRecropModal('${st.id}', 'photoData')" class="no-print mt-0.5 px-1.5 py-0 text-[9px] bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded font-semibold">✂️ ครอป</button>`
             : ""
         }
@@ -3105,7 +3395,7 @@ function renderPrintPagesV2(scope, includeEvidence) {
   container.innerHTML = pagesHtml;
 }
 
-window.renderPrintPages = function () {
+function renderPrintPagesCore() {
   const scope = document.getElementById("printScopeSelect")?.value || "assigned";
   const categoryMode = document.getElementById("printCategorySelect")?.value || "both";
   const includeEvidence = document.getElementById("printIncludeEvidence")?.checked ?? true;
@@ -3170,6 +3460,29 @@ window.renderPrintPages = function () {
   }
 
   container.innerHTML = pagesHtml;
+}
+
+window.renderPrintPages = async function () {
+  const token = ++printRenderToken;
+  const scope = document.getElementById("printScopeSelect")?.value || "assigned";
+  const categoryMode = document.getElementById("printCategorySelect")?.value || "both";
+  renderPrintPagesCore();
+
+  const neededIds = collectPrintStudentIds(scope, categoryMode);
+  const hasMissing = neededIds.some((id) => {
+    const s = studentsList.find((x) => x.id === id);
+    return s && needsMediaFetch(s);
+  });
+
+  if (hasMissing) {
+    await ensureMediaLoaded(neededIds, {
+      onBatchDone: () => {
+        if (token === printRenderToken && activeTab === "print") {
+          renderPrintPagesCore();
+        }
+      }
+    });
+  }
 };
 
 // ==================== TAB 5: LIVE RESULTS & MEDAL TALLY ====================
