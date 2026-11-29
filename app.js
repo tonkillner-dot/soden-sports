@@ -3578,12 +3578,36 @@ window.renderResultsList = function () {
 };
 
 window.saveEventResult = async function (eventId, medal) {
+  const ev = eventsList.find((e) => e.id === eventId);
+  const currentMedal = (ev && ev.resultMedal) || "";
+  if (currentMedal === medal) return;
+
+  const labels = {
+    gold: "🥇 เหรียญทอง (ที่ 1)",
+    silver: "🥈 เหรียญเงิน (ที่ 2)",
+    bronze: "🥉 เหรียญทองแดง (ที่ 3)",
+    other: "ร่วมแข่ง (อันดับ 4+)",
+    "": "ล้างผลการแข่งขัน"
+  };
+
+  const eventTitle = ev ? `${ev.no}. ${ev.name}` : "รายการนี้";
+  let confirmMsg = "";
+  if (medal === "") {
+    confirmMsg = `ยืนยันการล้างผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nผลเดิม: ${labels[currentMedal] || currentMedal}`;
+  } else if (currentMedal !== "") {
+    confirmMsg = `ยืนยันการเปลี่ยนผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nจากเดิม: ${labels[currentMedal] || currentMedal}\nเปลี่ยนเป็น: ${labels[medal]}`;
+  } else {
+    confirmMsg = `ยืนยันการบันทึกผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nผลที่เลือก: ${labels[medal]}`;
+  }
+
+  if (!confirm(confirmMsg)) return;
+
   try {
     await updateDoc(doc(db, "events", eventId), { resultMedal: medal });
-    const labels = { gold: "🥇 เหรียญทอง", silver: "🥈 เหรียญเงิน", bronze: "🥉 เหรียญทองแดง", other: "บันทึกเข้าร่วม", "": "ล้างผลแล้ว" };
     showToast(`อัปเดตผล: ${labels[medal]}`);
   } catch (err) {
     console.error("Save result error:", err);
+    showToast("⚠️ บันทึกผลการแข่งขันไม่สำเร็จ กรุณาลองใหม่");
   }
 };
 
