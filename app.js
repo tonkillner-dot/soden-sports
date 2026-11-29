@@ -34,6 +34,13 @@ let perspCorners = [
   { x: 0.08, y: 0.92 }
 ];
 let perspDraggingIdx = -1;
+let perspZoom = 1;
+let perspPanX = 0;
+let perspPanY = 0;
+let perspPanning = false;
+let perspPanStart = { x: 0, y: 0, panX: 0, panY: 0 };
+const perspActivePointers = new Map();
+let perspPinchStart = null;
 let perspPreviewVisible = false;
 let perspEventsBound = false;
 
@@ -1192,37 +1199,67 @@ function renderPerspectiveWarpedCanvas() {
   return outCanvas;
 }
 
+function getPerspTransform(cw, ch) {
+  const sw = perspSourceCanvas?.width || 1;
+  const sh = perspSourceCanvas?.height || 1;
+  // Leave a ~12% margin around the image at 100% zoom so corner pins can easily be dragged past edges
+  const baseScale = Math.min((cw * 0.76) / sw, (ch * 0.76) / sh);
+  const scale = baseScale * perspZoom;
+  const imgW = sw * scale;
+  const imgH = sh * scale;
+  const imgX = (cw - imgW) / 2 + perspPanX;
+  const imgY = (ch - imgH) / 2 + perspPanY;
+  return { sw, sh, baseScale, scale, imgW, imgH, imgX, imgY };
+}
+
+function updatePerspZoomBadge() {
+  const badge = document.getElementById("perspZoomBadge");
+  if (badge) {
+    badge.textContent = `${Math.round(perspZoom * 100)}%`;
+  }
+}
+
 function drawPerspCanvas() {
   const canvas = document.getElementById("perspCanvas");
   if (!canvas || !perspSourceCanvas) return;
 
-  const maxDispW = 560;
-  const maxDispH = 420;
-  const scale = Math.min(maxDispW / perspSourceCanvas.width, maxDispH / perspSourceCanvas.height, 1);
-  const dw = Math.max(200, Math.round(perspSourceCanvas.width * scale));
-  const dh = Math.max(150, Math.round(perspSourceCanvas.height * scale));
-
-  if (canvas.width !== dw || canvas.height !== dh) {
-    canvas.width = dw;
-    canvas.height = dh;
+  const cw = 640;
+  const ch = 440;
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
   }
 
+  updatePerspZoomBadge();
+  const { sw, sh, scale, imgW, imgH, imgX, imgY } = getPerspTransform(cw, ch);
+
   const ctx = canvas.getContext("2d");
-  ctx.clearRect(0, 0, dw, dh);
-  ctx.drawImage(perspSourceCanvas, 0, 0, dw, dh);
+  ctx.fillStyle = "#18181b";
+  ctx.fillRect(0, 0, cw, ch);
 
-  const pts = perspCorners.map((c) => ({ x: c.x * dw, y: c.y * dh }));
+  // Draw source image at current pan/zoom
+  ctx.drawImage(perspSourceCanvas, imgX, imgY, imgW, imgH);
 
-  // Dim region outside the 4-corner polygon
+  // Subtle dashed border showing the true source image edges
+  ctx.save();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 4]);
+  ctx.strokeRect(imgX, imgY, imgW, imgH);
+  ctx.restore();
+
+  const pts = perspCorners.map((c) => ({ x: imgX + c.x * imgW, y: imgY + c.y * imgH }));
+
+  // Dim region outside the 4-corner polygon across the entire viewport
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, 0, dw, dh);
+  ctx.rect(0, 0, cw, ch);
   ctx.moveTo(pts[0].x, pts[0].y);
   ctx.lineTo(pts[1].x, pts[1].y);
   ctx.lineTo(pts[2].x, pts[2].y);
   ctx.lineTo(pts[3].x, pts[3].y);
   ctx.closePath();
-  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
   ctx.fill("evenodd");
   ctx.restore();
 
@@ -1265,14 +1302,14 @@ function drawPerspCanvas() {
   ctx.stroke();
   ctx.restore();
 
-  // 4 draggable corner handles
+  // 4 draggable corner handles (clamped visually only if wildly offscreen? Keep true pos so user sees edge alignment)
   pts.forEach((p, idx) => {
     const isActive = idx === perspDraggingIdx;
     const r = isActive ? 14 : 11;
     ctx.save();
     ctx.beginPath();
     ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = isActive ? "#ea580c" : "rgba(234, 88, 12, 0.9)";
+    ctx.fillStyle = isActive ? "#ea580c" : "rgba(234, 88, 12, 0.92)";
     ctx.fill();
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = "#ffffff";
@@ -1289,33 +1326,39 @@ function drawPerspCanvas() {
   // Magnifier loupe while dragging a corner
   if (perspDraggingIdx >= 0 && perspDraggingIdx < 4) {
     const corner = perspCorners[perspDraggingIdx];
+    const pCanvas = pts[perspDraggingIdx];
     const loupeR = 46;
     const pad = 12;
-    const lx = corner.x < 0.5 ? dw - loupeR - pad : loupeR + pad;
+    const lx = pCanvas.x < cw / 2 ? cw - loupeR - pad : loupeR + pad;
     const ly = loupeR + pad;
 
-    const srcX = corner.x * perspSourceCanvas.width;
-    const srcY = corner.y * perspSourceCanvas.height;
-    const zoom = 2.2;
-    const sampleHalf = (loupeR / zoom) * (perspSourceCanvas.width / dw);
+    const srcX = corner.x * sw;
+    const srcY = corner.y * sh;
+    const sampleHalf = loupeR / (2.2 * Math.max(0.15, scale));
 
     ctx.save();
     ctx.beginPath();
     ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
     ctx.clip();
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = "#27272a";
     ctx.fillRect(lx - loupeR, ly - loupeR, loupeR * 2, loupeR * 2);
-    ctx.drawImage(
-      perspSourceCanvas,
-      srcX - sampleHalf,
-      srcY - sampleHalf,
-      sampleHalf * 2,
-      sampleHalf * 2,
-      lx - loupeR,
-      ly - loupeR,
-      loupeR * 2,
-      loupeR * 2
-    );
+
+    // Draw image portion safely even when sampling past edges
+    const srcLeft = srcX - sampleHalf;
+    const srcTop = srcY - sampleHalf;
+    const srcSize = sampleHalf * 2;
+    const drawX = lx - loupeR + (-Math.min(0, srcLeft) / srcSize) * (loupeR * 2);
+    const drawY = ly - loupeR + (-Math.min(0, srcTop) / srcSize) * (loupeR * 2);
+    const sx0 = Math.max(0, srcLeft);
+    const sy0 = Math.max(0, srcTop);
+    const sx1 = Math.min(sw, srcLeft + srcSize);
+    const sy1 = Math.min(sh, srcTop + srcSize);
+    if (sx1 > sx0 && sy1 > sy0) {
+      const subW = ((sx1 - sx0) / srcSize) * (loupeR * 2);
+      const subH = ((sy1 - sy0) / srcSize) * (loupeR * 2);
+      ctx.drawImage(perspSourceCanvas, sx0, sy0, sx1 - sx0, sy1 - sy0, drawX, drawY, subW, subH);
+    }
+
     ctx.strokeStyle = "#f97316";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -1342,28 +1385,54 @@ function bindPerspCanvasEvents() {
   if (!canvas) return;
   perspEventsBound = true;
 
-  const getNormCoords = (e) => {
+  const clientToCanvas = (clientX, clientY) => {
     const rect = canvas.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
-    const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+    const scaleX = canvas.width / Math.max(1, rect.width);
+    const scaleY = canvas.height / Math.max(1, rect.height);
     return {
-      x: Math.max(0.005, Math.min(0.995, nx)),
-      y: Math.max(0.005, Math.min(0.995, ny)),
+      cx: (clientX - rect.left) * scaleX,
+      cy: (clientY - rect.top) * scaleY,
       rect
     };
   };
 
   canvas.addEventListener("pointerdown", (e) => {
-    const { rect } = getNormCoords(e);
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    const pt = clientToCanvas(e.clientX, e.clientY);
+    perspActivePointers.set(e.pointerId, { cx: pt.cx, cy: pt.cy });
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
 
+    // Two-finger pinch-to-zoom on touch screens
+    if (perspActivePointers.size === 2) {
+      perspDraggingIdx = -1;
+      perspPanning = false;
+      const [p1, p2] = Array.from(perspActivePointers.values());
+      const dist = Math.max(10, Math.hypot(p2.cx - p1.cx, p2.cy - p1.cy));
+      const midX = (p1.cx + p2.cx) / 2;
+      const midY = (p1.cy + p2.cy) / 2;
+      perspPinchStart = {
+        dist,
+        midX,
+        midY,
+        zoom: perspZoom,
+        panX: perspPanX,
+        panY: perspPanY
+      };
+      return;
+    }
+
+    if (perspActivePointers.size > 2) return;
+
+    const { imgW, imgH, imgX, imgY } = getPerspTransform(canvas.width, canvas.height);
     let bestIdx = -1;
-    let bestDist = 36; // generous touch hit target
+    let bestDist = 36;
     perspCorners.forEach((c, idx) => {
-      const cx = c.x * rect.width;
-      const cy = c.y * rect.height;
-      const d = Math.hypot(px - cx, py - cy);
+      const hx = imgX + c.x * imgW;
+      const hy = imgY + c.y * imgH;
+      const d = Math.hypot(pt.cx - hx, pt.cy - hy);
       if (d < bestDist) {
         bestDist = d;
         bestIdx = idx;
@@ -1372,27 +1441,109 @@ function bindPerspCanvasEvents() {
 
     if (bestIdx >= 0) {
       perspDraggingIdx = bestIdx;
-      canvas.setPointerCapture(e.pointerId);
+      perspPanning = false;
+      canvas.style.cursor = "crosshair";
       drawPerspCanvas();
+    } else {
+      perspPanning = true;
+      perspPanStart = { x: pt.cx, y: pt.cy, panX: perspPanX, panY: perspPanY };
+      canvas.style.cursor = "grabbing";
     }
   });
 
   canvas.addEventListener("pointermove", (e) => {
-    if (perspDraggingIdx < 0) return;
-    const { x, y } = getNormCoords(e);
-    perspCorners[perspDraggingIdx] = { x, y };
-    drawPerspCanvas();
+    const pt = clientToCanvas(e.clientX, e.clientY);
+    if (perspActivePointers.has(e.pointerId)) {
+      perspActivePointers.set(e.pointerId, { cx: pt.cx, cy: pt.cy });
+    }
+
+    if (perspActivePointers.size === 2 && perspPinchStart) {
+      const [p1, p2] = Array.from(perspActivePointers.values());
+      const newDist = Math.max(10, Math.hypot(p2.cx - p1.cx, p2.cy - p1.cy));
+      const newMidX = (p1.cx + p2.cx) / 2;
+      const newMidY = (p1.cy + p2.cy) / 2;
+      const ratio = newDist / perspPinchStart.dist;
+      const nextZoom = Math.max(0.5, Math.min(4.0, perspPinchStart.zoom * ratio));
+      const actualRatio = nextZoom / perspPinchStart.zoom;
+
+      const cx = canvas.width / 2;
+      const cy = canvas.height / 2;
+      perspZoom = nextZoom;
+      perspPanX =
+        newMidX - cx - (perspPinchStart.midX - cx - perspPinchStart.panX) * actualRatio;
+      perspPanY =
+        newMidY - cy - (perspPinchStart.midY - cy - perspPinchStart.panY) * actualRatio;
+      drawPerspCanvas();
+      return;
+    }
+
+    if (perspDraggingIdx >= 0) {
+      const { imgW, imgH, imgX, imgY } = getPerspTransform(canvas.width, canvas.height);
+      const nx = (pt.cx - imgX) / Math.max(1, imgW);
+      const ny = (pt.cy - imgY) / Math.max(1, imgH);
+      // Allow dragging well beyond image corners (-0.35 to 1.35)
+      perspCorners[perspDraggingIdx] = {
+        x: Math.max(-0.35, Math.min(1.35, nx)),
+        y: Math.max(-0.35, Math.min(1.35, ny))
+      };
+      drawPerspCanvas();
+    } else if (perspPanning) {
+      perspPanX = perspPanStart.panX + (pt.cx - perspPanStart.x);
+      perspPanY = perspPanStart.panY + (pt.cy - perspPanStart.y);
+      drawPerspCanvas();
+    }
   });
 
-  const endDrag = () => {
-    if (perspDraggingIdx >= 0) {
+  const endDrag = (e) => {
+    perspActivePointers.delete(e.pointerId);
+    if (perspActivePointers.size < 2) {
+      perspPinchStart = null;
+    }
+    if (perspDraggingIdx >= 0 || perspPanning) {
       perspDraggingIdx = -1;
+      perspPanning = false;
+      canvas.style.cursor = "grab";
       drawPerspCanvas();
     }
   };
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
+
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      if (!perspSourceCanvas) return;
+      const pt = clientToCanvas(e.clientX, e.clientY);
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const nextZoom = Math.max(0.5, Math.min(4.0, perspZoom * factor));
+      const ratio = nextZoom / perspZoom;
+      const cx = canvas.width / 2;
+      const cy = canvas.height / 2;
+      perspPanX = pt.cx - cx - (pt.cx - cx - perspPanX) * ratio;
+      perspPanY = pt.cy - cy - (pt.cy - cy - perspPanY) * ratio;
+      perspZoom = nextZoom;
+      drawPerspCanvas();
+    },
+    { passive: false }
+  );
 }
+
+window.zoomPersp = function (delta) {
+  const next = Math.max(0.5, Math.min(4.0, Math.round((perspZoom + delta) * 100) / 100));
+  const ratio = next / Math.max(0.01, perspZoom);
+  perspZoom = next;
+  perspPanX *= ratio;
+  perspPanY *= ratio;
+  drawPerspCanvas();
+};
+
+window.resetPerspView = function () {
+  perspZoom = 1;
+  perspPanX = 0;
+  perspPanY = 0;
+  drawPerspCanvas();
+};
 
 function initPerspFromImageSrc(imgSrc) {
   const img = new Image();
@@ -1425,6 +1576,9 @@ window.resetPerspCorners = function () {
     { x: 0.92, y: 0.92 },
     { x: 0.08, y: 0.92 }
   ];
+  perspZoom = 1;
+  perspPanX = 0;
+  perspPanY = 0;
   window.togglePerspPreview(false);
   drawPerspCanvas();
 };
@@ -1443,6 +1597,9 @@ window.rotatePerspSource = function (deg) {
   ctx.drawImage(oldC, -oldC.width / 2, -oldC.height / 2);
   perspSourceCanvas = newC;
 
+  perspZoom = 1;
+  perspPanX = 0;
+  perspPanY = 0;
   window.resetPerspCorners();
 };
 
@@ -1491,7 +1648,7 @@ function initRectCropper() {
   if (cropperInstance) cropperInstance.destroy();
   cropperInstance = new Cropper(imgEl, {
     aspectRatio: getRectAspectForTarget(),
-    viewMode: 1,
+    viewMode: 0,
     autoCropArea: 0.92,
     responsive: true
   });
@@ -1537,6 +1694,11 @@ function openCropperWithSrc(imgSrc, studentId, field) {
   currentCropRawSrc = imgSrc;
   cropperScaleX = 1;
   perspSourceCanvas = null;
+  perspZoom = 1;
+  perspPanX = 0;
+  perspPanY = 0;
+  perspPanning = false;
+  perspPinchStart = null;
   perspPreviewVisible = false;
   perspCorners = [
     { x: 0.08, y: 0.08 },

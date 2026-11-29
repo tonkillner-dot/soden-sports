@@ -745,8 +745,8 @@
 
         <!-- 4-Corner Perspective Scanner Stage -->
         <div id="perspStageWrap" class="hidden w-full flex flex-col items-center justify-center gap-1.5">
-          <canvas id="perspCanvas" class="max-w-full max-h-[52vh] touch-none select-none cursor-crosshair rounded shadow"></canvas>
-          <p class="text-[11px] text-orange-200 text-center">ลากหมุดสีส้มทั้ง 4 มุมไปวางที่มุมเอกสาร (ใช้ได้ทั้งเมาส์และนิ้วบนมือถือ • มีแว่นขยายมุมตอนลาก)</p>
+          <canvas id="perspCanvas" class="w-full max-w-[640px] max-h-[54vh] touch-none select-none cursor-grab rounded shadow border border-zinc-700 bg-zinc-950"></canvas>
+          <p class="text-[11px] text-orange-200 text-center">ลากหมุดสีส้มทั้ง 4 มุม (ดึงเลยขอบภาพได้) • ลากพื้นที่ว่างเพื่อเลื่อนภาพ • ซูมด้วยปุ่ม 🔍+/-, ลูกกลิ้งเมาส์ หรือ 2 นิ้วบนมือถือ</p>
         </div>
 
         <!-- 4-Corner Straightened Preview Stage -->
@@ -784,7 +784,10 @@
           <div class="flex flex-wrap gap-1 items-center">
             <button onclick="rotatePerspSource(-90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ -90°</button>
             <button onclick="rotatePerspSource(90)" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↻ +90°</button>
-            <button onclick="resetPerspCorners()" class="px-2.5 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ รีเซ็ตมุม</button>
+            <button onclick="zoomPersp(0.25)" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100" title="ซูมเข้า">🔍+</button>
+            <button onclick="zoomPersp(-0.25)" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100" title="ซูมออก">🔍-</button>
+            <button id="perspZoomBadge" onclick="resetPerspView()" class="px-2 py-1 bg-orange-50 border border-orange-200 text-orange-800 rounded-lg text-xs font-bold hover:bg-orange-100" title="คลิกเพื่อกลับมุมมอง 100%">100%</button>
+            <button onclick="resetPerspCorners()" class="px-2 py-1 bg-white border border-zinc-300 rounded-lg text-xs font-semibold hover:bg-zinc-100">↺ รีเซ็ตมุม</button>
           </div>
           <div class="flex flex-wrap gap-1.5 items-center">
             <select id="perspAspectSelect" onchange="onPerspAspectChange()" class="px-2 py-1 bg-white border border-orange-300 rounded-lg text-xs font-semibold text-zinc-700">
@@ -1011,6 +1014,6 @@
   <!-- Toast Notification -->
   <div id="toastMsg" class="no-print fixed bottom-5 right-5 z-50 hidden bg-zinc-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border-l-4 border-orange-500"></div>
 
-  <script type="module" src="./app.js?v=2569-11"></script>
+  <script type="module" src="./app.js?v=2569-12"></script>
 </body>
 </html>

@@ -12,6 +12,8 @@
       "firebase.json",
       ".firebaserc",
       ".gitignore",
+      ".git/**",
+      ".firebase/**",
       "firestore.rules",
       "firestore.indexes.json",
       "**/.*",
