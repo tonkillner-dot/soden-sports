@@ -144,27 +144,251 @@ function formatThaiTimeArabic(date = new Date()) {
   }
 }
 
+const TEACHER_LOGIN_PIN = "6789";
+const DEFAULT_TEACHER_NAMES = ["Mono", "ต้น", "แต", "ตูน", "แตง", "ปุ้ย", "ปาน", "มนต์", "เพลง", "นก", "กิ๊ก"];
+let teacherUsersList = [...DEFAULT_TEACHER_NAMES];
+let selectedLoginTeacher = "";
+let isManagingTeachers = false;
+let pendingAuthAction = null;
+let hasCheckedSeedTeachers = false;
+
 function getCurrentTeacherName() {
-  const saved = localStorage.getItem("soden_teacher_name");
-  return (saved && saved.trim()) || "ครูนภรัฐ อุดเต็น";
+  const loggedIn = localStorage.getItem("soden_logged_in_teacher");
+  return (loggedIn && loggedIn.trim()) || "";
 }
 
-window.saveTeacherName = function (val) {
-  const clean = (val || "").trim() || "ครูนภรัฐ อุดเต็น";
-  localStorage.setItem("soden_teacher_name", clean);
-  const input = document.getElementById("teacherNameInput");
-  if (input) input.value = clean;
-  const hint = document.getElementById("lineupModalEditorHint");
-  if (hint) hint.textContent = `บันทึกในชื่อ: ${clean}`;
-  showToast(`ตั้งชื่อครูผู้ใช้งานเป็น "${clean}" แล้ว`);
-};
+function isTeacherLoggedIn() {
+  return Boolean(getCurrentTeacherName());
+}
 
-function initTeacherNameInput() {
-  const input = document.getElementById("teacherNameInput");
-  if (input) {
-    input.value = getCurrentTeacherName();
+function renderAuthHeader() {
+  const box = document.getElementById("authHeaderBox");
+  if (!box) return;
+  const current = getCurrentTeacherName();
+  if (current) {
+    box.innerHTML = `
+      <div class="flex items-center gap-1.5 bg-zinc-100 border border-zinc-300 rounded-lg px-2.5 py-1">
+        <span class="text-xs font-bold text-zinc-800">👤 ${escapeHtml(current)}</span>
+        <button type="button" onclick="openLoginModal()" class="text-[11px] font-semibold text-orange-700 hover:underline ml-1">สลับผู้ใช้</button>
+        <span class="text-zinc-300">|</span>
+        <button type="button" onclick="logoutTeacher()" class="text-[11px] font-semibold text-zinc-500 hover:text-red-600">ออก</button>
+      </div>
+    `;
+  } else {
+    box.innerHTML = `
+      <button type="button" onclick="openLoginModal()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-orange-600 text-white hover:bg-orange-700 shadow-sm flex items-center gap-1">
+        🔐 เข้าสู่ระบบครู
+      </button>
+    `;
   }
 }
+
+function requireTeacherLogin(pendingAction = null, reasonText = "") {
+  if (isTeacherLoggedIn()) return true;
+  pendingAuthAction = typeof pendingAction === "function" ? pendingAction : null;
+  openLoginModal(reasonText || "กรุณาเข้าสู่ระบบครูก่อนบันทึกหรือแก้ไขข้อมูล");
+  return false;
+}
+
+function renderLoginTeacherList() {
+  const listEl = document.getElementById("loginTeacherList");
+  if (!listEl) return;
+  listEl.innerHTML = teacherUsersList
+    .map((name) => {
+      const active = selectedLoginTeacher === name;
+      return `
+        <div class="inline-flex items-center">
+          <button type="button" onclick="selectLoginTeacher('${escapeHtml(name)}')"
+            class="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold border transition ${
+              active
+                ? "bg-orange-600 text-white border-orange-700 shadow-sm"
+                : "bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-orange-50 hover:border-orange-300"
+            }">
+            ${active ? "✓ " : ""}${escapeHtml(name)}
+          </button>
+          ${
+            isManagingTeachers && teacherUsersList.length > 1
+              ? `<button type="button" onclick="removeTeacherName('${escapeHtml(name)}')" title="ลบชื่อนี้"
+                  class="ml-0.5 px-1.5 py-1 text-xs font-bold text-red-600 hover:bg-red-50 rounded">×</button>`
+              : ""
+          }
+        </div>
+      `;
+    })
+    .join("");
+
+  const toggleBtn = document.getElementById("manageTeachersToggleBtn");
+  if (toggleBtn) {
+    toggleBtn.textContent = isManagingTeachers ? "เสร็จสิ้น" : "จัดการ/ลบชื่อ";
+  }
+}
+
+window.openLoginModal = function (reasonText = "") {
+  const modal = document.getElementById("loginModal");
+  if (!modal) return;
+  const reasonEl = document.getElementById("loginModalReason");
+  if (reasonEl) {
+    if (reasonText) {
+      reasonEl.textContent = `ℹ️ ${reasonText}`;
+      reasonEl.classList.remove("hidden");
+    } else {
+      reasonEl.classList.add("hidden");
+    }
+  }
+  const errEl = document.getElementById("loginErrorMsg");
+  if (errEl) errEl.classList.add("hidden");
+  const pinInput = document.getElementById("loginPinInput");
+  if (pinInput) pinInput.value = "";
+
+  const current = getCurrentTeacherName();
+  if (current && teacherUsersList.includes(current)) {
+    selectedLoginTeacher = current;
+  } else if (!teacherUsersList.includes(selectedLoginTeacher)) {
+    selectedLoginTeacher = "";
+  }
+  isManagingTeachers = false;
+  renderLoginTeacherList();
+
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+  if (pinInput && selectedLoginTeacher) {
+    setTimeout(() => pinInput.focus(), 60);
+  }
+};
+
+window.closeLoginModal = function () {
+  const modal = document.getElementById("loginModal");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+  pendingAuthAction = null;
+};
+
+window.selectLoginTeacher = function (name) {
+  selectedLoginTeacher = name;
+  const errEl = document.getElementById("loginErrorMsg");
+  if (errEl) errEl.classList.add("hidden");
+  renderLoginTeacherList();
+  const pinInput = document.getElementById("loginPinInput");
+  if (pinInput) pinInput.focus();
+};
+
+window.toggleManageTeachers = function () {
+  isManagingTeachers = !isManagingTeachers;
+  renderLoginTeacherList();
+};
+
+window.addNewTeacherName = async function () {
+  const input = document.getElementById("newTeacherNameInput");
+  const errEl = document.getElementById("loginErrorMsg");
+  const raw = (input?.value || "").trim();
+  if (!raw) {
+    if (errEl) {
+      errEl.textContent = "⚠️ กรุณาพิมพ์ชื่อเล่นก่อนกดเพิ่มชื่อ";
+      errEl.classList.remove("hidden");
+    }
+    return;
+  }
+  const existing = teacherUsersList.find((n) => n.toLowerCase() === raw.toLowerCase());
+  if (existing) {
+    selectedLoginTeacher = existing;
+    if (input) input.value = "";
+    if (errEl) errEl.classList.add("hidden");
+    renderLoginTeacherList();
+    showToast(`เลือกชื่อ "${existing}" ที่มีอยู่แล้ว`);
+    return;
+  }
+
+  const nextList = [...teacherUsersList, raw];
+  try {
+    await setDoc(
+      doc(db, "settings", "teachers"),
+      { names: nextList, updatedAt: formatThaiTimeArabic() },
+      { merge: true }
+    );
+    teacherUsersList = nextList;
+    selectedLoginTeacher = raw;
+    if (input) input.value = "";
+    if (errEl) errEl.classList.add("hidden");
+    renderLoginTeacherList();
+    showToast(`➕ เพิ่มชื่อ "${raw}" แล้ว`);
+  } catch (err) {
+    console.error("Add teacher error:", err);
+    if (errEl) {
+      errEl.textContent = "⚠️ เพิ่มชื่อไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่";
+      errEl.classList.remove("hidden");
+    }
+  }
+};
+
+window.removeTeacherName = async function (name) {
+  if (teacherUsersList.length <= 1) return;
+  if (!confirm(`ต้องการลบชื่อ "${name}" ออกจากรายการหน้าล็อกอินหรือไม่?`)) return;
+  const nextList = teacherUsersList.filter((n) => n !== name);
+  try {
+    await setDoc(
+      doc(db, "settings", "teachers"),
+      { names: nextList, updatedAt: formatThaiTimeArabic() },
+      { merge: true }
+    );
+    teacherUsersList = nextList;
+    if (selectedLoginTeacher === name) selectedLoginTeacher = "";
+    renderLoginTeacherList();
+    showToast(`🗑️ ลบชื่อ "${name}" แล้ว`);
+  } catch (err) {
+    console.error("Remove teacher error:", err);
+    showToast("⚠️ ลบชื่อไม่สำเร็จ กรุณาลองใหม่");
+  }
+};
+
+window.submitTeacherLogin = function () {
+  const errEl = document.getElementById("loginErrorMsg");
+  const pinInput = document.getElementById("loginPinInput");
+  const pin = (pinInput?.value || "").trim();
+
+  if (!selectedLoginTeacher) {
+    if (errEl) {
+      errEl.textContent = "⚠️ กรุณาเลือกชื่อเล่นของคุณครูก่อนครับ";
+      errEl.classList.remove("hidden");
+    }
+    return;
+  }
+  if (pin !== TEACHER_LOGIN_PIN) {
+    if (errEl) {
+      errEl.textContent = "❌ รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง";
+      errEl.classList.remove("hidden");
+    }
+    if (pinInput) {
+      pinInput.focus();
+      pinInput.select();
+    }
+    return;
+  }
+
+  localStorage.setItem("soden_logged_in_teacher", selectedLoginTeacher);
+  localStorage.setItem("soden_teacher_name", selectedLoginTeacher);
+  renderAuthHeader();
+
+  const hint = document.getElementById("lineupModalEditorHint");
+  if (hint) hint.textContent = `บันทึกในชื่อ: ${selectedLoginTeacher}`;
+
+  const nextAction = pendingAuthAction;
+  pendingAuthAction = null;
+  window.closeLoginModal();
+  showToast(`✅ เข้าสู่ระบบในชื่อ "${selectedLoginTeacher}" แล้ว`);
+
+  if (typeof nextAction === "function") {
+    nextAction();
+  }
+};
+
+window.logoutTeacher = function () {
+  if (!confirm("ต้องการออกจากระบบครูผู้ใช้งานหรือไม่?")) return;
+  localStorage.removeItem("soden_logged_in_teacher");
+  renderAuthHeader();
+  showToast("ออกจากระบบแล้ว (ดูข้อมูลได้อย่างเดียวจนกว่าจะล็อกอินใหม่)");
+};
 
 // On-demand student media cache (Level 2: keeps students collection lightweight)
 const mediaCache = new Map(); // studentId -> { photoData, docData, mediaVer }
@@ -277,7 +501,7 @@ async function ensureMediaLoaded(studentIds, options = {}) {
 
 // ==================== INIT & FIREBASE SYNC (SINGLE-PASS + PERSISTENT CACHE) ====================
 async function initApp() {
-  initTeacherNameInput();
+  renderAuthHeader();
   initPrintLayoutControls();
 
   window.addEventListener("afterprint", () => {
@@ -322,6 +546,33 @@ async function initApp() {
       },
       (err) => {
         console.error("Students snapshot error:", err);
+      }
+    );
+
+    onSnapshot(
+      doc(db, "settings", "teachers"),
+      (snap) => {
+        if (!hasCheckedSeedTeachers && !snap.metadata.fromCache) {
+          hasCheckedSeedTeachers = true;
+          if (!snap.exists()) {
+            setDoc(doc(db, "settings", "teachers"), {
+              names: DEFAULT_TEACHER_NAMES,
+              updatedAt: formatThaiTimeArabic()
+            }).catch((e) => console.error("Seed teachers error:", e));
+            return;
+          }
+        }
+        const data = snap.exists() ? snap.data() : null;
+        if (data && Array.isArray(data.names) && data.names.length > 0) {
+          teacherUsersList = data.names.map((n) => String(n || "").trim()).filter(Boolean);
+          const loginModal = document.getElementById("loginModal");
+          if (loginModal && !loginModal.classList.contains("hidden")) {
+            renderLoginTeacherList();
+          }
+        }
+      },
+      (err) => {
+        console.error("Teachers snapshot error:", err);
       }
     );
 
@@ -588,6 +839,15 @@ window.setClassFilter = function (cls) {
 };
 
 window.updateStudentDocType = async function (studentId, newType) {
+  if (
+    !requireTeacherLogin(
+      () => window.updateStudentDocType(studentId, newType),
+      "กรุณาเข้าสู่ระบบครูก่อนเปลี่ยนประเภทหลักฐาน"
+    )
+  ) {
+    renderUploadTab();
+    return;
+  }
   try {
     await updateDoc(doc(db, "students", studentId), { docType: newType });
     showToast(`เปลี่ยนประเภทหลักฐานเป็น "${newType}" แล้ว`);
@@ -598,6 +858,14 @@ window.updateStudentDocType = async function (studentId, newType) {
 
 // ==================== STUDENT CRUD (ADD / EDIT / DELETE) ====================
 window.openStudentModal = function (studentId = null) {
+  if (
+    !requireTeacherLogin(
+      () => window.openStudentModal(studentId),
+      studentId ? "กรุณาเข้าสู่ระบบครูก่อนแก้ไขข้อมูลนักเรียน" : "กรุณาเข้าสู่ระบบครูก่อนเพิ่มรายชื่อนักเรียน"
+    )
+  ) {
+    return;
+  }
   const modal = document.getElementById("studentModal");
   if (!modal) return;
 
@@ -664,6 +932,7 @@ window.updateStudentAgePreview = function () {
 };
 
 window.saveStudentForm = async function () {
+  if (!requireTeacherLogin(null, "กรุณาเข้าสู่ระบบครูก่อนบันทึกข้อมูลนักเรียน")) return;
   const editId = document.getElementById("stdEditId").value.trim();
   const title = document.getElementById("stdTitle").value;
   const firstName = document.getElementById("stdFirstName").value.trim();
@@ -748,6 +1017,14 @@ window.saveStudentForm = async function () {
 };
 
 window.deleteStudent = async function (studentId) {
+  if (
+    !requireTeacherLogin(
+      () => window.deleteStudent(studentId),
+      "กรุณาเข้าสู่ระบบครูก่อนลบรายชื่อนักเรียน"
+    )
+  ) {
+    return;
+  }
   const st = studentsList.find((s) => s.id === studentId);
   if (!st) return;
 
@@ -1292,6 +1569,7 @@ window.handleFileSelect = function (event, studentId, field) {
   const file = event.target.files[0];
   if (!file) return;
   event.target.value = "";
+  if (!requireTeacherLogin(null, "กรุณาเข้าสู่ระบบครูก่อนอัปโหลดรูปและหลักฐาน")) return;
 
   const reader = new FileReader();
   reader.onload = function (e) {
@@ -1301,6 +1579,14 @@ window.handleFileSelect = function (event, studentId, field) {
 };
 
 window.openRecropModal = async function (studentId, field) {
+  if (
+    !requireTeacherLogin(
+      () => window.openRecropModal(studentId, field),
+      "กรุณาเข้าสู่ระบบครูก่อนแก้ไขหรือครอปภาพ"
+    )
+  ) {
+    return;
+  }
   const std = studentsList.find((s) => s.id === studentId);
   const hasIt = field === "photoData" ? hasStudentPhoto(std) : hasStudentDoc(std);
   if (!std || !hasIt) {
@@ -1321,6 +1607,14 @@ window.openRecropModal = async function (studentId, field) {
 };
 
 window.clearStudentImage = async function (studentId, field) {
+  if (
+    !requireTeacherLogin(
+      () => window.clearStudentImage(studentId, field),
+      "กรุณาเข้าสู่ระบบครูก่อนลบภาพหรือหลักฐาน"
+    )
+  ) {
+    return;
+  }
   const std = studentsList.find((s) => s.id === studentId);
   const label = field === "photoData" ? "รูปถ่ายหน้าตรง" : "รูปหลักฐาน";
   if (!confirm(`ต้องการลบ${label}ของ "${std?.shortName || ""}" หรือไม่?`)) return;
@@ -1382,6 +1676,7 @@ window.closeCropModal = function () {
 };
 
 window.saveCroppedImage = async function () {
+  if (!requireTeacherLogin(null, "กรุณาเข้าสู่ระบบครูก่อนบันทึกรูปภาพ")) return;
   const btn = document.getElementById("saveCropBtn");
   btn.disabled = true;
   btn.textContent = "⏳ กำลังบีบอัดและบันทึก...";
@@ -1538,6 +1833,14 @@ window.renderEventsList = function () {
 
 // ==================== LINEUP MODAL (FLEXIBLE AGE/CLASS + QUICK-TAP) ====================
 window.openLineupModal = function (eventId) {
+  if (
+    !requireTeacherLogin(
+      () => window.openLineupModal(eventId),
+      "กรุณาเข้าสู่ระบบครูก่อนจัดตัวนักกีฬา"
+    )
+  ) {
+    return;
+  }
   const ev = eventsList.find((e) => e.id === eventId);
   if (!ev) return;
 
@@ -1858,6 +2161,7 @@ window.assignAthleteQuick = function (studentId) {
 
 window.saveLineup = async function () {
   if (!currentEditingEvent) return;
+  if (!requireTeacherLogin(null, "กรุณาเข้าสู่ระบบครูก่อนบันทึกรายชื่อนักกีฬา")) return;
   try {
     const cleanAthletes = tempAthletes.filter((s) => s.studentId);
     const editorName = getCurrentTeacherName();
@@ -3546,6 +3850,11 @@ window.renderResultsList = function () {
           </div>
           <div class="font-bold text-zinc-900 text-base mt-1">${ev.no}. ${escapeHtml(ev.name)}</div>
           <div class="text-xs text-zinc-500">นักกีฬา: ${escapeHtml(athletesNames || "ยังไม่ระบุตัวจริง")}</div>
+          ${
+            m && ev.resultUpdatedBy
+              ? `<div class="text-[11px] font-semibold text-emerald-700 mt-0.5">✅ บันทึกผลโดย ${escapeHtml(ev.resultUpdatedBy)}${ev.resultUpdatedAt ? ` • ${escapeHtml(ev.resultUpdatedAt)}` : ""}</div>`
+              : ""
+          }
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
@@ -3578,10 +3887,20 @@ window.renderResultsList = function () {
 };
 
 window.saveEventResult = async function (eventId, medal) {
+  if (
+    !requireTeacherLogin(
+      () => window.saveEventResult(eventId, medal),
+      "กรุณาเข้าสู่ระบบครูเพื่อบันทึกผลการแข่งขัน"
+    )
+  ) {
+    return;
+  }
+
   const ev = eventsList.find((e) => e.id === eventId);
   const currentMedal = (ev && ev.resultMedal) || "";
   if (currentMedal === medal) return;
 
+  const editorName = getCurrentTeacherName();
   const labels = {
     gold: "🥇 เหรียญทอง (ที่ 1)",
     silver: "🥈 เหรียญเงิน (ที่ 2)",
@@ -3593,18 +3912,22 @@ window.saveEventResult = async function (eventId, medal) {
   const eventTitle = ev ? `${ev.no}. ${ev.name}` : "รายการนี้";
   let confirmMsg = "";
   if (medal === "") {
-    confirmMsg = `ยืนยันการล้างผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nผลเดิม: ${labels[currentMedal] || currentMedal}`;
+    confirmMsg = `ยืนยันการล้างผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nผลเดิม: ${labels[currentMedal] || currentMedal}\nบันทึกในชื่อ: ${editorName}`;
   } else if (currentMedal !== "") {
-    confirmMsg = `ยืนยันการเปลี่ยนผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nจากเดิม: ${labels[currentMedal] || currentMedal}\nเปลี่ยนเป็น: ${labels[medal]}`;
+    confirmMsg = `ยืนยันการเปลี่ยนผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nจากเดิม: ${labels[currentMedal] || currentMedal}\nเปลี่ยนเป็น: ${labels[medal]}\nบันทึกในชื่อ: ${editorName}`;
   } else {
-    confirmMsg = `ยืนยันการบันทึกผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nผลที่เลือก: ${labels[medal]}`;
+    confirmMsg = `ยืนยันการบันทึกผลการแข่งขัน?\n\nรายการ: ${eventTitle}\nผลที่เลือก: ${labels[medal]}\nบันทึกในชื่อ: ${editorName}`;
   }
 
   if (!confirm(confirmMsg)) return;
 
   try {
-    await updateDoc(doc(db, "events", eventId), { resultMedal: medal });
-    showToast(`อัปเดตผล: ${labels[medal]}`);
+    await updateDoc(doc(db, "events", eventId), {
+      resultMedal: medal,
+      resultUpdatedBy: medal ? editorName : "",
+      resultUpdatedAt: medal ? formatThaiTimeArabic() : ""
+    });
+    showToast(`อัปเดตผล: ${labels[medal]} (โดย ${editorName})`);
   } catch (err) {
     console.error("Save result error:", err);
     showToast("⚠️ บันทึกผลการแข่งขันไม่สำเร็จ กรุณาลองใหม่");
