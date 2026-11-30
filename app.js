@@ -2958,24 +2958,51 @@ function getEvidenceCategoryKey(docType) {
   return "id";
 }
 
+window.fitBirthCertImg = function (img) {
+  if (!img || !img.naturalWidth || !img.naturalHeight) return;
+  if (img.naturalWidth > img.naturalHeight) {
+    img.classList.remove("ev-img-birth-rot90");
+    img.classList.add("ev-img-birth");
+  } else {
+    img.classList.remove("ev-img-birth");
+    img.classList.add("ev-img-birth-rot90");
+  }
+};
+
+function applyBirthCertAutoFit(container) {
+  if (!container) return;
+  container.querySelectorAll("img.ev-birth-auto").forEach((img) => {
+    if (img.complete && img.naturalWidth > 0) {
+      window.fitBirthCertImg(img);
+    }
+  });
+}
+
 function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
   const st = item.student;
   const docType = st.docType || "บัตรประจำตัวประชาชน";
   const catKey = item.catKey;
   const cardClass = catKey === "birth" ? "ev-card-birth" : catKey === "house" ? "ev-card-house" : "ev-card-id";
-  const imgClass = catKey === "birth" ? "ev-img-birth" : catKey === "house" ? "ev-img-house" : "ev-img-id";
+  const imgClass =
+    catKey === "birth"
+      ? "ev-img-birth-rot90 ev-birth-auto"
+      : catKey === "house"
+      ? "ev-img-house"
+      : "ev-img-id";
   const safePkg = escapeHtml(pkgKey);
   const docSrc = getStudentDoc(st);
   const hasDoc = hasStudentDoc(st);
+  const dobText = st.dob && st.dob !== "-" ? `เกิด ${st.dob}` : "";
+  const rightMaxWClass = catKey === "id" ? "max-w-[70px]" : "max-w-[200px]";
 
   return `
     <div class="${cardClass}" style="border: 1px solid ${theme.border};">
       <div class="flex justify-between items-center gap-1 px-1 pb-0.5" style="border-bottom: 1px solid ${theme.border}; background: ${theme.light};">
-        <div class="font-bold text-[10px] truncate" style="color: ${theme.text};">
-          ${item.displayNo}. ${escapeHtml(st.shortName)} (${escapeHtml(st.className)})
+        <div class="font-bold text-[9.5px] min-w-0 flex-1 truncate" style="color: ${theme.text};">
+          ${item.displayNo}. ${escapeHtml(st.shortName)} (${escapeHtml(st.className)})${dobText ? ` <span class="font-semibold text-zinc-700">• ${escapeHtml(dobText)}</span>` : ""}
         </div>
-        <div class="flex items-center gap-1">
-          <div class="text-[9px] text-zinc-600 truncate max-w-[130px] text-right" title="${escapeHtml(item.eventSummary)}">
+        <div class="flex items-center gap-1 shrink-0">
+          <div class="text-[8.5px] text-zinc-600 truncate ${rightMaxWClass} text-right" title="${escapeHtml(docType)} • ${escapeHtml(item.eventSummary)}">
             ${escapeHtml(docType)} • ${escapeHtml(item.eventSummary)}
           </div>
           <div class="no-print flex items-center gap-0.5 ml-1">
@@ -2997,7 +3024,7 @@ function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
       <div class="flex-1 flex items-center justify-center overflow-hidden bg-white">
         ${
           docSrc
-            ? `<img src="${docSrc}" class="${imgClass}" alt="${escapeHtml(docType)}">`
+            ? `<img src="${docSrc}" class="${imgClass}" ${catKey === "birth" ? `onload="fitBirthCertImg(this)"` : ""} alt="${escapeHtml(docType)}">`
             : hasDoc
             ? `<div class="text-xs text-orange-600 text-center animate-pulse">⏳ กำลังโหลดหลักฐาน...</div>`
             : `<div class="text-xs text-zinc-400 text-center">ยังไม่อัปโหลด${escapeHtml(docType)}</div>`
@@ -3681,12 +3708,11 @@ function renderV2MatrixTable(rowsSubset, columns, colEvents, ageGroup, theme) {
               })
               .join("");
 
-            const remark = getV2AutoRemark(st, ageGroup);
             return `
             <tr>
               <td class="border border-zinc-500 px-2 py-1 font-semibold text-zinc-900 whitespace-nowrap text-xs">${escapeHtml(st.shortName)}</td>
               ${cellsHtml}
-              <td class="border border-zinc-500 px-1.5 py-1 text-center text-[11px] text-zinc-700">${escapeHtml(remark)}</td>
+              <td class="border border-zinc-500 px-1.5 py-1 text-center text-[11px] text-zinc-700"></td>
             </tr>
           `;
           })
@@ -3859,6 +3885,7 @@ function renderPrintPagesV2(scope, includeEvidence) {
   }
 
   container.innerHTML = pagesHtml;
+  applyBirthCertAutoFit(container);
 }
 
 function renderPrintPagesCore() {
@@ -3926,6 +3953,7 @@ function renderPrintPagesCore() {
   }
 
   container.innerHTML = pagesHtml;
+  applyBirthCertAutoFit(container);
 }
 
 window.renderPrintPages = async function () {
