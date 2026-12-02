@@ -116,7 +116,7 @@
 
     .ev-card-birth {
       grid-column: span 2 / span 2;
-      height: 114mm;
+      height: 256mm;
       box-sizing: border-box;
       display: flex;
       flex-direction: column;
@@ -127,22 +127,21 @@
       overflow: hidden;
     }
 
+    .ev-card-birth.ev-card-birth-last {
+      height: 234mm;
+    }
+
     .ev-img-birth {
-      width: 178mm;
-      height: 104mm;
+      width: 100%;
+      height: 244mm;
       max-width: 100%;
       margin: 0 auto;
       object-fit: contain;
       background: #ffffff;
     }
 
-    .ev-img-birth-rot90 {
-      width: 104mm;
-      height: 178mm;
-      max-width: none;
-      object-fit: contain;
-      transform: rotate(90deg);
-      background: #ffffff;
+    .ev-card-birth.ev-card-birth-last .ev-img-birth {
+      height: 222mm;
     }
 
     /* Separated Portrait Grid on Roster Page 1 */
@@ -604,6 +603,11 @@
             <input type="checkbox" id="printIncludeEvidence" checked onchange="renderPrintPages()" class="rounded text-orange-600">
             <span>พิมพ์หน้าหลักฐานแนบท้าย (หน้า 2+)</span>
           </label>
+
+          <label class="flex items-center gap-1.5 text-sm text-zinc-700 cursor-pointer">
+            <input type="checkbox" id="printIncludeCover" onchange="onTogglePrintCover()" class="rounded text-orange-600">
+            <span>📘 แนบหน้าปกเล่มเอกสาร</span>
+          </label>
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs pt-2 border-t border-zinc-100">
@@ -1023,6 +1027,6 @@
   <!-- Toast Notification -->
   <div id="toastMsg" class="no-print fixed bottom-5 right-5 z-50 hidden bg-zinc-900 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border-l-4 border-orange-500"></div>
 
-  <script type="module" src="./app.js?v=2569-13"></script>
+  <script type="module" src="./app.js?v=2569-14"></script>
 </body>
 </html>

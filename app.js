@@ -2829,9 +2829,19 @@ function initPrintLayoutControls() {
     const el = document.getElementById(elId);
     if (el) el.value = printLayoutConfig[key] || PRINT_LAYOUT_DEFAULT[key];
   });
+  const coverEl = document.getElementById("printIncludeCover");
+  if (coverEl) {
+    coverEl.checked = localStorage.getItem("soden_print_include_cover") === "1";
+  }
   updatePrintVersionButtons();
   applyPrintLayoutCssVars();
 }
+
+window.onTogglePrintCover = function () {
+  const checked = Boolean(document.getElementById("printIncludeCover")?.checked);
+  localStorage.setItem("soden_print_include_cover", checked ? "1" : "0");
+  renderPrintPages();
+};
 
 window.updatePrintLayoutConfig = function () {
   printLayoutConfig = {
@@ -2958,34 +2968,19 @@ function getEvidenceCategoryKey(docType) {
   return "id";
 }
 
-window.fitBirthCertImg = function (img) {
-  if (!img || !img.naturalWidth || !img.naturalHeight) return;
-  if (img.naturalWidth > img.naturalHeight) {
-    img.classList.remove("ev-img-birth-rot90");
-    img.classList.add("ev-img-birth");
-  } else {
-    img.classList.remove("ev-img-birth");
-    img.classList.add("ev-img-birth-rot90");
-  }
-};
-
-function applyBirthCertAutoFit(container) {
-  if (!container) return;
-  container.querySelectorAll("img.ev-birth-auto").forEach((img) => {
-    if (img.complete && img.naturalWidth > 0) {
-      window.fitBirthCertImg(img);
-    }
-  });
-}
-
-function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
+function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount, isLastOnPage = false) {
   const st = item.student;
   const docType = st.docType || "บัตรประจำตัวประชาชน";
   const catKey = item.catKey;
-  const cardClass = catKey === "birth" ? "ev-card-birth" : catKey === "house" ? "ev-card-house" : "ev-card-id";
+  const cardClass =
+    catKey === "birth"
+      ? `ev-card-birth${isLastOnPage ? " ev-card-birth-last" : ""}`
+      : catKey === "house"
+      ? "ev-card-house"
+      : "ev-card-id";
   const imgClass =
     catKey === "birth"
-      ? "ev-img-birth-rot90 ev-birth-auto"
+      ? "ev-img-birth"
       : catKey === "house"
       ? "ev-img-house"
       : "ev-img-id";
@@ -3024,7 +3019,7 @@ function renderEvidenceItemCard(item, theme, pkgKey, itemIdx, totalCount) {
       <div class="flex-1 flex items-center justify-center overflow-hidden bg-white">
         ${
           docSrc
-            ? `<img src="${docSrc}" class="${imgClass}" ${catKey === "birth" ? `onload="fitBirthCertImg(this)"` : ""} alt="${escapeHtml(docType)}">`
+            ? `<img src="${docSrc}" class="${imgClass}" alt="${escapeHtml(docType)}">`
             : hasDoc
             ? `<div class="text-xs text-orange-600 text-center animate-pulse">⏳ กำลังโหลดหลักฐาน...</div>`
             : `<div class="text-xs text-zinc-400 text-center">ยังไม่อัปโหลด${escapeHtml(docType)}</div>`
@@ -3055,7 +3050,7 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems, pkgKey = 
         eventSummary: entry.eventSummary,
         catKey,
         spanCols: catKey === "id" ? 1 : 2,
-        rowHeight: catKey === "birth" ? 114 : catKey === "house" ? 106 : idRowH
+        rowHeight: catKey === "birth" ? 260 : catKey === "house" ? 106 : idRowH
       };
     });
 
@@ -3133,7 +3128,7 @@ function buildEvidencePagesHtml(packageTitle, ageGroup, evidenceItems, pkgKey = 
       const isLast = pageIdx === pages.length - 1;
       const cardsHtml = page.rows
         .flatMap((r) => r.items)
-        .map((item) => renderEvidenceItemCard(item, theme, pkgKey, item.renderIdx, totalCount))
+        .map((item) => renderEvidenceItemCard(item, theme, pkgKey, item.renderIdx, totalCount, isLast))
         .join("");
 
       return `
@@ -3860,7 +3855,130 @@ function renderV2AgeGenderPackage(ageGroup, gender, scope, includeEvidence) {
   return html;
 }
 
-function renderPrintPagesV2(scope, includeEvidence) {
+function renderBookCoverPageHtml(scope, categoryMode) {
+  const targetAges =
+    activePrintVersion === "v2"
+      ? scope.startsWith("age_")
+        ? [Number(scope.replace("age_", ""))]
+        : V2_AGE_ORDER
+      : scope.startsWith("age_")
+      ? [Number(scope.replace("age_", ""))]
+      : AGE_GROUPS;
+
+  let filteredEvents = eventsList.filter((ev) => targetAges.includes(Number(ev.ageGroup)));
+  if (activePrintVersion !== "v2") {
+    if (categoryMode === "individual") {
+      filteredEvents = filteredEvents.filter((ev) => ev.category !== "วิ่งผลัด");
+    } else if (categoryMode === "relay") {
+      filteredEvents = filteredEvents.filter((ev) => ev.category === "วิ่งผลัด");
+    }
+  }
+  if (scope === "assigned") {
+    filteredEvents = filteredEvents.filter((ev) => (ev.athletes || []).some((a) => a.studentId));
+  }
+
+  const uniqueStudentIds = new Set();
+  const activeAgesSet = new Set();
+  filteredEvents.forEach((ev) => {
+    const assigned = (ev.athletes || []).filter((a) => a.studentId);
+    if (assigned.length > 0 || scope !== "assigned") {
+      activeAgesSet.add(Number(ev.ageGroup));
+    }
+    assigned.forEach((a) => uniqueStudentIds.add(a.studentId));
+  });
+
+  const sortedAges = [...activeAgesSet].sort((a, b) => a - b);
+  const ageBadgesHtml =
+    sortedAges.length > 0
+      ? sortedAges
+          .map((age) => {
+            const theme = AGE_PRINT_THEMES[age] || AGE_PRINT_THEMES[10];
+            return `<span class="px-3 py-1 rounded-full text-xs font-bold text-white" style="background: ${theme.primary};">${escapeHtml(theme.label)}</span>`;
+          })
+          .join("")
+      : `<span class="px-3 py-1 rounded-full text-xs font-bold bg-zinc-700 text-white">ทุกรุ่นอายุ</span>`;
+
+  const scopeLabelMap = {
+    assigned: "ชุดที่จัดตัวนักกีฬาแล้ว",
+    age_6: "รุ่นอายุ 6 ปี (อนุบาล)",
+    age_8: "รุ่นอายุ 8 ปี",
+    age_10: "รุ่นอายุ 10 ปี",
+    age_12: "รุ่นอายุ 12 ปี",
+    all: "ทุกรายการทั้งหมด"
+  };
+  const scopeLabel = scopeLabelMap[scope] || scopeLabelMap.assigned;
+  const formatVersionLabel =
+    activePrintVersion === "v2"
+      ? "แบบฟอร์มตารางรวม (เวอร์ชัน 2)"
+      : "แบบฟอร์มแยกประเภท (เวอร์ชัน 1)";
+
+  return `
+    <div class="a4-page" style="border: 2px solid #ea580c; border-radius: 6px; padding: 14mm 16mm;">
+      <div class="flex justify-between items-center pb-3 border-b-2 border-orange-500">
+        <div class="flex items-center gap-3">
+          <div class="px-4 py-1.5 rounded-lg font-bold text-lg text-white" style="background: linear-gradient(135deg, #c2410c, #ea580c);">
+            ส.ด. 2569
+          </div>
+          <div>
+            <div class="text-sm font-bold text-zinc-700">โรงเรียนบ้านส้อเด่นพัฒนา</div>
+            <div class="text-xs text-zinc-500">กลุ่มโรงเรียน / อำเภอเชียงกลาง • ปีการศึกษา 2569</div>
+          </div>
+        </div>
+        <div class="text-right text-xs font-semibold text-zinc-600">
+          ${escapeHtml(formatVersionLabel)}
+        </div>
+      </div>
+
+      <div class="my-auto py-8 flex flex-col items-center text-center space-y-6">
+        <div class="w-24 h-1.5 rounded-full bg-orange-600"></div>
+
+        <div class="space-y-2">
+          <div class="text-sm font-bold tracking-wide text-orange-700">
+            เอกสารประกอบการแข่งขันกรีฑานักเรียน
+          </div>
+          <h1 class="text-3xl font-bold text-zinc-900 leading-snug">
+            เอกสารลงทะเบียนนักกรีฑา<br>และหลักฐานประกอบการแข่งขัน
+          </h1>
+          <div class="text-xl font-bold text-orange-700 pt-2">
+            การแข่งขันกรีฑานักเรียน "เชียงกลางเกมส์ 2569"
+          </div>
+        </div>
+
+        <div class="w-full max-w-md bg-zinc-50 border border-zinc-300 rounded-xl p-5 space-y-3">
+          <div class="text-lg font-bold text-zinc-900">โรงเรียนบ้านส้อเด่นพัฒนา</div>
+          <div class="text-xs font-semibold text-zinc-600">ขอบเขตเอกสาร: ${escapeHtml(scopeLabel)}</div>
+          <div class="flex flex-wrap justify-center gap-1.5 pt-1">
+            ${ageBadgesHtml}
+          </div>
+
+          <div class="grid grid-cols-3 gap-2 pt-3 border-t border-zinc-200 text-center">
+            <div class="bg-white border border-zinc-200 rounded-lg py-2 px-1">
+              <div class="text-xl font-bold text-orange-700">${sortedAges.length}</div>
+              <div class="text-[11px] font-semibold text-zinc-600">รุ่นอายุ</div>
+            </div>
+            <div class="bg-white border border-zinc-200 rounded-lg py-2 px-1">
+              <div class="text-xl font-bold text-zinc-800">${filteredEvents.length}</div>
+              <div class="text-[11px] font-semibold text-zinc-600">รายการแข่งขัน</div>
+            </div>
+            <div class="bg-white border border-zinc-200 rounded-lg py-2 px-1">
+              <div class="text-xl font-bold text-emerald-700">${uniqueStudentIds.size}</div>
+              <div class="text-[11px] font-semibold text-zinc-600">นักกีฬา (คน)</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="w-24 h-1.5 rounded-full bg-zinc-700"></div>
+      </div>
+
+      <div class="pt-4 border-t border-zinc-300 flex justify-between items-center text-xs text-zinc-600">
+        <div>ชุดเอกสารรับรองคุณสมบัติและหลักฐานนักกีฬา</div>
+        <div class="font-bold text-zinc-800">โรงเรียนบ้านส้อเด่นพัฒนา • ปีการศึกษา 2569</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderPrintPagesV2(scope, includeEvidence, includeCover) {
   const container = document.getElementById("printPagesContainer");
   if (!container) return;
 
@@ -3868,7 +3986,7 @@ function renderPrintPagesV2(scope, includeEvidence) {
     ? [Number(scope.replace("age_", ""))]
     : V2_AGE_ORDER;
 
-  let pagesHtml = "";
+  let pagesHtml = includeCover ? renderBookCoverPageHtml(scope, "both") : "";
   targetAges.forEach((age) => {
     GENDERS.forEach((gender) => {
       pagesHtml += renderV2AgeGenderPackage(age, gender, scope, includeEvidence);
@@ -3885,16 +4003,16 @@ function renderPrintPagesV2(scope, includeEvidence) {
   }
 
   container.innerHTML = pagesHtml;
-  applyBirthCertAutoFit(container);
 }
 
 function renderPrintPagesCore() {
   const scope = document.getElementById("printScopeSelect")?.value || "assigned";
   const categoryMode = document.getElementById("printCategorySelect")?.value || "both";
   const includeEvidence = document.getElementById("printIncludeEvidence")?.checked ?? true;
+  const includeCover = document.getElementById("printIncludeCover")?.checked ?? false;
 
   if (activePrintVersion === "v2") {
-    renderPrintPagesV2(scope, includeEvidence);
+    renderPrintPagesV2(scope, includeEvidence, includeCover);
     return;
   }
 
@@ -3902,7 +4020,7 @@ function renderPrintPagesCore() {
   if (!container) return;
 
   const targetAges = scope.startsWith("age_") ? [Number(scope.replace("age_", ""))] : AGE_GROUPS;
-  let pagesHtml = "";
+  let pagesHtml = includeCover ? renderBookCoverPageHtml(scope, categoryMode) : "";
 
   // 1. Individual Events Packages (Merged per Age + Gender, Track & Field separated)
   if (categoryMode === "both" || categoryMode === "individual") {
@@ -3953,7 +4071,6 @@ function renderPrintPagesCore() {
   }
 
   container.innerHTML = pagesHtml;
-  applyBirthCertAutoFit(container);
 }
 
 window.renderPrintPages = async function () {
